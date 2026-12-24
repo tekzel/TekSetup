@@ -1,0 +1,60 @@
+# TekSetup
+
+**TekSetup** is a native Qt desktop setup assistant (with CLI support) built to take a freshly installed **KDE Neon** or **Linux Mint** PC to your ideal workspace in one click.
+
+## Quick Start on a Fresh Linux PC
+
+Open a terminal and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tekzel/TekSetup/main/bootstrap.sh | bash
+```
+
+The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings (`python3-pyqt5` if needed) are installed, downloads TekSetup into `~/.local/share/teksetup`, and opens the desktop GUI.
+
+## Features
+
+- **Distro-Aware Presets:** Automatically detects **KDE Neon** vs **Linux Mint** (and desktop environment / session / architecture) and pre-selects the right preset:
+  - Uses `pkcon` on KDE Neon and `apt` on Linux Mint for system updates.
+  - Pre-selects KDE Plasma 6 items (**PlasmaDesign** & **Stormy Night** theme) only when KDE Plasma 6 is detected.
+  - Installs `mint-meta-codecs` on Mint or non-interactive GStreamer/FFmpeg codecs on Neon/Ubuntu.
+- **Included Applications & System Tasks:**
+  - **System Setup:** Full system update, Flathub setup, CLI essentials + FUSE 2 + codecs, hardware drivers check (with optional auto-install).
+  - **Uninstall Firefox:** Cleanly removes Firefox across `apt`, `snap`, and `flatpak`.
+  - **Floorp Web Browser:** Installs from Flathub and sets as default browser.
+  - **fastfetch:** Official PPA with automatic GitHub Release `.deb` fallback.
+  - **Superfile (`spf`):** Modern TUI file browser installed directly from GitHub Releases into `/usr/local/bin/spf`.
+  - **pCloud Drive:** Fetches the latest official AppImage via pCloud's release API, verifies its SHA-512 checksum, installs FUSE 2, extracts its icon, and adds a launcher entry.
+  - **Gear Lever:** Installs Flathub's AppImage manager.
+  - **ArtCraft Launcher:** Configures the official ArtCraft OCI Flatpak repo and installs ArtCraft Launcher.
+  - **Google Antigravity App & CLI (`agy`):** Configures Google's official APT repo for Antigravity App and installs the standalone `agy` CLI.
+  - **PlasmaDesign:** Installs the latest `.deb` from `tekzel/PlasmaDesign` GitHub Releases (automatically falling back to cloning the git repo + `./install-desktop.sh` if no release `.deb` exists yet, or when dev mode is checked).
+- **Desktop & Customization:**
+  - **Fish Shell:** Installs `fish`, sets it as your default login shell (`chsh`), disables the default greeting, and writes clean marker-guarded config in `~/.config/fish/config.fish`.
+  - **Starship Prompt:** Installs Starship via the official installer and wires it into both `fish` and `bash`.
+  - **JetBrainsMono Nerd Font:** Downloads the latest Nerd Fonts release into `~/.local/share/fonts/JetBrainsMonoNerdFont` and refreshes `fc-cache`.
+  - Configures `~/.bashrc` and `~/.config/fish/config.fish` (`~/.local/bin` on `PATH` + Starship hook + optional `fastfetch` greeting, marker-guarded).
+  - Applies **Stormy Night** (or a custom PlasmaDesign `.tar.gz` theme archive) on KDE Plasma 6.
+  - Optional custom dotfiles Git repo or local folder importer.
+- **Safe & Transparent:** Live installed-status badges, **Dry Run** preview mode, live streaming log console, cancellation support, and single-prompt `sudo` keepalive.
+
+## Running Locally & CLI Mode
+
+```bash
+# Launch Desktop GUI
+python3 main.py
+
+# List presets, tasks, and live installed status in terminal
+python3 main.py --list
+
+# Preview the auto-detected preset without making changes
+python3 main.py --cli --preset auto --dry-run
+
+# Run specific tasks via CLI
+python3 main.py --cli --tasks install_fastfetch,install_floorp --dry-run
+```
+
+## Adding New Apps or Tasks
+
+1. Add a check function and task runner function in `teksetup/tasks/apps.py` (or `system.py` / `desktop.py`).
+2. Register a `SetupTask(...)` entry in `teksetup/catalog.py` and include its ID in any relevant `PRESETS`.

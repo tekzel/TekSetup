@@ -1,0 +1,631 @@
+"""Native Qt desktop GUI for TekSetup."""
+
+from __future__ import annotations
+
+import os
+import threading
+import traceback
+from typing import Any, Optional
+
+from . import __app_name__, __version__
+from .catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, SetupTask, get_preset_tasks
+from .qt_compat import QT_BINDING, QThread, Qt, QtCore, QtGui, QtWidgets, Signal
+from .runner import CancelledError, CommandRunner
+from .system_info import SystemInfo, detect_system
+
+# Cross-binding enum helpers (PySide6 & PyQt5)
+_ORIENT_H = getattr(Qt, "Orientation", Qt).Horizontal
+_ECHO_PASS = getattr(QtWidgets.QLineEdit, "EchoMode", QtWidgets.QLineEdit).Password
+_POLICY_EXPANDING = getattr(QtWidgets.QSizePolicy, "Policy", QtWidgets.QSizePolicy).Expanding
+_POLICY_FIXED = getattr(QtWidgets.QSizePolicy, "Policy", QtWidgets.QSizePolicy).Fixed
+_SCROLL_AS_NEEDED = getattr(Qt, "ScrollBarPolicy", Qt).ScrollBarAsNeeded
+_SCROLL_OFF = getattr(Qt, "ScrollBarPolicy", Qt).ScrollBarAlwaysOff
+_MSG_YES = getattr(QtWidgets.QMessageBox, "StandardButton", QtWidgets.QMessageBox).Yes
+_MSG_NO = getattr(QtWidgets.QMessageBox, "StandardButton", QtWidgets.QMessageBox).No
+
+
+class SetupWorker(QThread):
+    """Runs selected TekSetup tasks sequentially off the UI thread."""
+
+    log_line = Signal(str)
+    task_started = Signal(str, int, int)
+    task_finished = Signal(str, bool, str)
+    all_finished = Signal(int, int, bool)
+
+    def __init__(
+        self,
+        task_ids: list[str],
+        sysinfo: SystemInfo,
+        options: dict[str, Any],
+        dry_run: bool = False,
+        parent: Optional[QtCore.QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.task_ids = list(task_ids)
+        self.sysinfo = sysinfo
+        self.options = dict(options)
+        self.dry_run = dry_run
+        self._cancel_event = threading.Event()
+        self._runner = CommandRunner(
+            log_cb=self.log_line.emit,
+            dry_run=dry_run,
+            cancel_event=self._cancel_event,
+        )
+
+    def cancel(self) -> None:
+        self.log_line.emit("\n[Cancelling setup...]")
+        self._runner.cancel()
+
+    def run(self) -> None:
+        succeeded = 0
+        failed = 0
+        cancelled = False
+        total = len(self.task_ids)
+
+        needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in self.task_ids if tid in TASK_BY_ID)
+        if needs_sudo and not self.dry_run:
+            self._runner.start_sudo_keepalive()
+
+        try:
+            mode_tag = " [DRY RUN]" if self.dry_run else ""
+            self.log_line.emit(f"=== Starting TekSetup ({total} task(s)){mode_tag} ===")
+            self.log_line.emit(f"System: {self.sysinfo.summary_line}\n")
+
+            for idx, tid in enumerate(self.task_ids, start=1):
+                if self._cancel_event.is_set():
+                    cancelled = True
+                    break
+                task = TASK_BY_ID[tid]
+                self.task_started.emit(tid, idx, total)
+                self.log_line.emit(f"--- [{idx}/{total}] {task.name} ---")
+                try:
+                    task.runner(self._runner, self.sysinfo, self.options)
+                    succeeded += 1
+                    self.task_finished.emit(tid, True, "Done")
+                    self.log_line.emit(f"[OK] {task.name}\n")
+                except CancelledError:
+                    cancelled = True
+                    self.task_finished.emit(tid, False, "Cancelled")
+                    self.log_line.emit(f"[CANCELLED] {task.name}\n")
+                    break
+                except Exception as exc:
+                    failed += 1
+                    msg = str(exc) or exc.__class__.__name__
+                    self.task_finished.emit(tid, False, msg)
+                    self.log_line.emit(f"[ERROR] {task.name}: {msg}")
+                    self.log_line.emit(traceback.format_exc().rstrip() + "\n")
+        finally:
+            self._runner.stop_sudo_keepalive()
+
+        summary = (
+            f"=== Finished: {succeeded} succeeded, {failed} failed"
+            + (" (cancelled)" if cancelled else "")
+            + " ==="
+        )
+        self.log_line.emit(summary)
+        self.all_finished.emit(succeeded, failed, cancelled)
+
+
+class StatusLoader(QThread):
+    """Checks installed status for all tasks without blocking startup."""
+
+    statuses_ready = Signal(dict)
+
+    def __init__(self, sysinfo: SystemInfo, parent: Optional[QtCore.QObject] = None) -> None:
+        super().__init__(parent)
+        self.sysinfo = sysinfo
+
+    def run(self) -> None:
+        results: dict[str, tuple[bool, str]] = {}
+        for task in TASKS:
+            if task.check_fn is not None:
+                try:
+                    results[task.id] = task.check_fn(self.sysinfo)
+                except Exception:
+                    results[task.id] = (False, "Unknown")
+            elif task.kde_only and not self.sysinfo.is_kde:
+                results[task.id] = (False, "KDE Plasma 6 only")
+        self.statuses_ready.emit(results)
+
+
+class TekSetupWindow(QtWidgets.QMainWindow):
+    def __init__(self, sysinfo: SystemInfo) -> None:
+        super().__init__()
+        self.sysinfo = sysinfo
+        self.worker: Optional[SetupWorker] = None
+        self.status_loader: Optional[StatusLoader] = None
+        self.checkboxes: dict[str, QtWidgets.QCheckBox] = {}
+        self.status_labels: dict[str, QtWidgets.QLabel] = {}
+
+        self.setWindowTitle(f"{__app_name__} v{__version__}")
+        self.resize(1120, 740)
+        self.setMinimumSize(880, 580)
+
+        icon_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "assets",
+            "teksetup.svg",
+        )
+        if os.path.isfile(icon_path):
+            self.setWindowIcon(QtGui.QIcon(icon_path))
+
+        self._build_ui()
+        self._apply_preset("auto")
+        self._refresh_statuses()
+
+    def _build_ui(self) -> None:
+        central = QtWidgets.QWidget()
+        self.setCentralWidget(central)
+        root = QtWidgets.QVBoxLayout(central)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(12)
+
+        # --- Header Banner ---
+        header_frame = QtWidgets.QFrame()
+        header_frame.setObjectName("headerCard")
+        header_layout = QtWidgets.QHBoxLayout(header_frame)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+
+        title_col = QtWidgets.QVBoxLayout()
+        title_col.setSpacing(2)
+        title_lbl = QtWidgets.QLabel(f"<b>{__app_name__}</b>  <span style='font-size:11pt;opacity:0.7;'>v{__version__}</span>")
+        title_lbl.setStyleSheet("font-size: 16pt;")
+        sys_lbl = QtWidgets.QLabel(f"Detected: {self.sysinfo.summary_line}")
+        sys_lbl.setStyleSheet("opacity: 0.85;")
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(sys_lbl)
+        header_layout.addLayout(title_col, 1)
+
+        preset_col = QtWidgets.QHBoxLayout()
+        preset_col.setSpacing(8)
+        preset_col.addWidget(QtWidgets.QLabel("Preset:"))
+        self.preset_combo = QtWidgets.QComboBox()
+        self.preset_combo.addItem(
+            f"Auto ({PRESETS[self.sysinfo.recommended_preset]['label']})", "auto"
+        )
+        for pid, pdata in PRESETS.items():
+            self.preset_combo.addItem(pdata["label"], pid)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        preset_col.addWidget(self.preset_combo)
+
+        btn_all = QtWidgets.QPushButton("All")
+        btn_all.setToolTip("Select all tasks")
+        btn_all.clicked.connect(lambda: self._set_all_checked(True))
+        btn_none = QtWidgets.QPushButton("None")
+        btn_none.setToolTip("Deselect all tasks")
+        btn_none.clicked.connect(lambda: self._set_all_checked(False))
+        self.btn_refresh = QtWidgets.QPushButton("Refresh Status")
+        self.btn_refresh.clicked.connect(self._refresh_statuses)
+
+        preset_col.addWidget(btn_all)
+        preset_col.addWidget(btn_none)
+        preset_col.addWidget(self.btn_refresh)
+        header_layout.addLayout(preset_col)
+
+        root.addWidget(header_frame)
+
+        # --- Main Splitter ---
+        splitter = QtWidgets.QSplitter(_ORIENT_H)
+        splitter.setChildrenCollapsible(False)
+
+        # Left side: Scrollable task checklist + customization options
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(_SCROLL_OFF)
+        scroll.setVerticalScrollBarPolicy(_SCROLL_AS_NEEDED)
+
+        left_container = QtWidgets.QWidget()
+        left_layout = QtWidgets.QVBoxLayout(left_container)
+        left_layout.setContentsMargins(4, 4, 8, 8)
+        left_layout.setSpacing(12)
+
+        for cat in CATEGORIES:
+            cat_tasks = [t for t in TASKS if t.category == cat]
+            if not cat_tasks:
+                continue
+            group = QtWidgets.QGroupBox(cat)
+            group.setStyleSheet("QGroupBox { font-weight: bold; }")
+            g_layout = QtWidgets.QVBoxLayout(group)
+            g_layout.setContentsMargins(10, 12, 10, 10)
+            g_layout.setSpacing(8)
+
+            for task in cat_tasks:
+                g_layout.addWidget(self._create_task_row(task))
+            left_layout.addWidget(group)
+
+        # Customization Options Group
+        opt_group = QtWidgets.QGroupBox("Options & Customization")
+        opt_group.setStyleSheet("QGroupBox { font-weight: bold; }")
+        opt_layout = QtWidgets.QVBoxLayout(opt_group)
+        opt_layout.setContentsMargins(10, 12, 10, 10)
+        opt_layout.setSpacing(8)
+
+        self.opt_fastfetch_bashrc = QtWidgets.QCheckBox(
+            "Display fastfetch automatically when opening an interactive terminal"
+        )
+        self.opt_fastfetch_bashrc.setChecked(True)
+        opt_layout.addWidget(self.opt_fastfetch_bashrc)
+
+        self.opt_plasmadesign_git = QtWidgets.QCheckBox(
+            "Install PlasmaDesign from git clone (~/Projects/PlasmaDesign) instead of .deb release"
+        )
+        self.opt_plasmadesign_git.setChecked(False)
+        opt_layout.addWidget(self.opt_plasmadesign_git)
+
+        self.opt_auto_drivers = QtWidgets.QCheckBox(
+            "Auto-install recommended proprietary drivers (when Hardware Drivers Check is checked)"
+        )
+        self.opt_auto_drivers.setChecked(False)
+        opt_layout.addWidget(self.opt_auto_drivers)
+
+        # Theme archive picker
+        theme_row = QtWidgets.QHBoxLayout()
+        theme_row.addWidget(QtWidgets.QLabel("Custom Theme (.tar.gz):"))
+        self.opt_theme_archive = QtWidgets.QLineEdit()
+        self.opt_theme_archive.setPlaceholderText("Optional: PlasmaDesign portable theme archive")
+        btn_browse_theme = QtWidgets.QPushButton("Browse…")
+        btn_browse_theme.clicked.connect(self._browse_theme_archive)
+        theme_row.addWidget(self.opt_theme_archive, 1)
+        theme_row.addWidget(btn_browse_theme)
+        opt_layout.addLayout(theme_row)
+
+        # Dotfiles repo/folder
+        dot_row = QtWidgets.QHBoxLayout()
+        dot_row.addWidget(QtWidgets.QLabel("Dotfiles URL / Folder:"))
+        self.opt_dotfiles = QtWidgets.QLineEdit()
+        self.opt_dotfiles.setPlaceholderText("Optional: https://github.com/you/dotfiles.git or local path")
+        btn_browse_dot = QtWidgets.QPushButton("Folder…")
+        btn_browse_dot.clicked.connect(self._browse_dotfiles_dir)
+        dot_row.addWidget(self.opt_dotfiles, 1)
+        dot_row.addWidget(btn_browse_dot)
+        opt_layout.addLayout(dot_row)
+
+        left_layout.addWidget(opt_group)
+        left_layout.addStretch(1)
+        scroll.setWidget(left_container)
+        splitter.addWidget(scroll)
+
+        # Right side: Live Progress & Log Console
+        right_panel = QtWidgets.QWidget()
+        right_layout = QtWidgets.QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(6, 4, 4, 4)
+        right_layout.setSpacing(8)
+
+        log_header = QtWidgets.QHBoxLayout()
+        log_title = QtWidgets.QLabel("<b>Live Output Log</b>")
+        self.current_task_lbl = QtWidgets.QLabel("Ready")
+        self.current_task_lbl.setStyleSheet("opacity: 0.75;")
+        btn_copy_log = QtWidgets.QPushButton("Copy")
+        btn_copy_log.clicked.connect(self._copy_log)
+        btn_clear_log = QtWidgets.QPushButton("Clear")
+        btn_clear_log.clicked.connect(self._clear_log)
+        log_header.addWidget(log_title)
+        log_header.addWidget(self.current_task_lbl, 1)
+        log_header.addWidget(btn_copy_log)
+        log_header.addWidget(btn_clear_log)
+        right_layout.addLayout(log_header)
+
+        self.progress_bar = QtWidgets.QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%v / %m tasks")
+        right_layout.addWidget(self.progress_bar)
+
+        self.log_view = QtWidgets.QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        mono.setPointSize(9)
+        self.log_view.setFont(mono)
+        self.log_view.setPlaceholderText(
+            "Select tasks on the left and click 'Run Setup' (or enable Dry Run to preview commands)."
+        )
+        right_layout.addWidget(self.log_view, 1)
+
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 58)
+        splitter.setStretchFactor(1, 42)
+        root.addWidget(splitter, 1)
+
+        # --- Bottom Action Bar ---
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.setSpacing(10)
+
+        self.chk_dry_run = QtWidgets.QCheckBox("Dry Run (preview commands without changing the system)")
+        self.chk_dry_run.stateChanged.connect(self._update_run_button_label)
+        bottom.addWidget(self.chk_dry_run)
+        bottom.addStretch(1)
+
+        self.btn_cancel = QtWidgets.QPushButton("Cancel")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._on_cancel)
+        bottom.addWidget(self.btn_cancel)
+
+        self.btn_run = QtWidgets.QPushButton("Run Selected Setup")
+        self.btn_run.setMinimumHeight(36)
+        self.btn_run.setMinimumWidth(190)
+        self.btn_run.setStyleSheet(
+            "QPushButton { font-weight: bold; padding: 6px 16px; }"
+        )
+        self.btn_run.clicked.connect(self._on_run)
+        bottom.addWidget(self.btn_run)
+
+        root.addLayout(bottom)
+
+        # Subtle styling that plays nicely with both dark and light system palettes
+        self.setStyleSheet(
+            """
+            #headerCard {
+                border: 1px solid palette(mid);
+                border-radius: 8px;
+                background-color: palette(alternate-base);
+            }
+            """
+        )
+
+    def _create_task_row(self, task: SetupTask) -> QtWidgets.QWidget:
+        row = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(row)
+        v.setContentsMargins(2, 2, 2, 2)
+        v.setSpacing(2)
+
+        top = QtWidgets.QHBoxLayout()
+        top.setSpacing(8)
+
+        cb = QtWidgets.QCheckBox(task.name)
+        cb.setStyleSheet("font-weight: 600;")
+        cb.stateChanged.connect(self._update_run_button_label)
+        self.checkboxes[task.id] = cb
+        top.addWidget(cb)
+
+        if task.badge:
+            badge_lbl = QtWidgets.QLabel(task.badge)
+            badge_lbl.setStyleSheet(
+                "font-size: 8.5pt; padding: 1px 6px; border-radius: 4px; "
+                "border: 1px solid palette(mid); opacity: 0.85;"
+            )
+            badge_lbl.setSizePolicy(_POLICY_FIXED, _POLICY_FIXED)
+            top.addWidget(badge_lbl)
+
+        top.addStretch(1)
+
+        status_lbl = QtWidgets.QLabel("Checking…" if task.check_fn else "")
+        status_lbl.setStyleSheet("font-size: 8.5pt; opacity: 0.7;")
+        self.status_labels[task.id] = status_lbl
+        top.addWidget(status_lbl)
+
+        desc = QtWidgets.QLabel(task.description)
+        desc.setWordWrap(True)
+        desc.setStyleSheet("font-size: 9pt; opacity: 0.78; margin-left: 24px;")
+
+        v.addLayout(top)
+        v.addWidget(desc)
+        return row
+
+    # --- UI Interactions ---
+
+    def _on_preset_changed(self) -> None:
+        preset_id = self.preset_combo.currentData()
+        if preset_id:
+            self._apply_preset(preset_id)
+
+    def _apply_preset(self, preset_id: str) -> None:
+        selected = set(get_preset_tasks(preset_id, self.sysinfo))
+        for tid, cb in self.checkboxes.items():
+            cb.blockSignals(True)
+            cb.setChecked(tid in selected)
+            cb.blockSignals(False)
+        self._update_run_button_label()
+
+    def _set_all_checked(self, checked: bool) -> None:
+        for cb in self.checkboxes.values():
+            cb.blockSignals(True)
+            cb.setChecked(checked)
+            cb.blockSignals(False)
+        self._update_run_button_label()
+
+    def _selected_task_ids(self) -> list[str]:
+        return [t.id for t in TASKS if self.checkboxes[t.id].isChecked()]
+
+    def _update_run_button_label(self) -> None:
+        count = len(self._selected_task_ids())
+        prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
+        self.btn_run.setText(f"{prefix} Selected ({count})")
+        self.btn_run.setEnabled(count > 0 and self.worker is None)
+
+    def _browse_theme_archive(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Select PlasmaDesign Theme Archive",
+            os.path.expanduser("~"),
+            "Theme Archives (*.tar.gz *.tgz *.tar);;All Files (*)",
+        )
+        if path:
+            self.opt_theme_archive.setText(path)
+            if "apply_stormy_night" in self.checkboxes:
+                self.checkboxes["apply_stormy_night"].setChecked(True)
+
+    def _browse_dotfiles_dir(self) -> None:
+        path = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Select Local Dotfiles Folder", os.path.expanduser("~")
+        )
+        if path:
+            self.opt_dotfiles.setText(path)
+            if "apply_dotfiles" in self.checkboxes:
+                self.checkboxes["apply_dotfiles"].setChecked(True)
+
+    def _copy_log(self) -> None:
+        QtWidgets.QApplication.clipboard().setText(self.log_view.toPlainText())
+
+    def _clear_log(self) -> None:
+        self.log_view.clear()
+
+    # --- Status Refresh ---
+
+    def _refresh_statuses(self) -> None:
+        if self.status_loader is not None and self.status_loader.isRunning():
+            return
+        self.btn_refresh.setEnabled(False)
+        self.status_loader = StatusLoader(self.sysinfo, self)
+        self.status_loader.statuses_ready.connect(self._on_statuses_ready)
+        self.status_loader.start()
+
+    def _on_statuses_ready(self, results: dict[str, tuple[bool, str]]) -> None:
+        self.btn_refresh.setEnabled(True)
+        for tid, (ok, text) in results.items():
+            lbl = self.status_labels.get(tid)
+            if not lbl:
+                continue
+            lbl.setText(text)
+            if ok:
+                lbl.setStyleSheet("font-size: 8.5pt; color: #2ecc71; font-weight: 600;")
+            elif tid == "remove_firefox" and "Installed" in text:
+                lbl.setStyleSheet("font-size: 8.5pt; color: #f39c12; font-weight: 600;")
+            else:
+                lbl.setStyleSheet("font-size: 8.5pt; opacity: 0.65;")
+
+    # --- Execution ---
+
+    def _collect_options(self) -> dict[str, Any]:
+        return {
+            "fastfetch_on_terminal": self.opt_fastfetch_bashrc.isChecked(),
+            "plasmadesign_git_dev": self.opt_plasmadesign_git.isChecked(),
+            "auto_install_drivers": self.opt_auto_drivers.isChecked(),
+            "theme_archive_path": self.opt_theme_archive.text().strip(),
+            "dotfiles_source": self.opt_dotfiles.text().strip(),
+        }
+
+    def _ensure_sudo_auth(self) -> bool:
+        if CommandRunner.has_cached_sudo():
+            return True
+
+        for attempt in range(3):
+            prompt = (
+                "Enter your sudo password to install system packages:"
+                if attempt == 0
+                else "Incorrect password. Please try again:"
+            )
+            password, ok = QtWidgets.QInputDialog.getText(
+                self, "Administrator Authentication", prompt, _ECHO_PASS
+            )
+            if not ok:
+                return False
+            if CommandRunner.validate_sudo_password(password):
+                return True
+
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Authentication Failed",
+            "Could not authenticate with sudo after 3 attempts.",
+        )
+        return False
+
+    def _set_controls_running(self, running: bool) -> None:
+        self.btn_run.setEnabled(not running and len(self._selected_task_ids()) > 0)
+        self.btn_cancel.setEnabled(running)
+        self.preset_combo.setEnabled(not running)
+        self.chk_dry_run.setEnabled(not running)
+        self.btn_refresh.setEnabled(not running)
+        for cb in self.checkboxes.values():
+            cb.setEnabled(not running)
+
+    def _on_run(self) -> None:
+        task_ids = self._selected_task_ids()
+        if not task_ids:
+            return
+
+        dry_run = self.chk_dry_run.isChecked()
+        needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in task_ids)
+
+        if needs_sudo and not dry_run:
+            if not self._ensure_sudo_auth():
+                return
+
+        self.progress_bar.setRange(0, len(task_ids))
+        self.progress_bar.setValue(0)
+        self.current_task_lbl.setText("Starting…")
+        self._set_controls_running(True)
+
+        self.worker = SetupWorker(
+            task_ids=task_ids,
+            sysinfo=self.sysinfo,
+            options=self._collect_options(),
+            dry_run=dry_run,
+            parent=self,
+        )
+        self.worker.log_line.connect(self._append_log)
+        self.worker.task_started.connect(self._on_task_started)
+        self.worker.task_finished.connect(self._on_task_finished)
+        self.worker.all_finished.connect(self._on_all_finished)
+        self.worker.start()
+
+    def _on_cancel(self) -> None:
+        if self.worker is not None:
+            self.btn_cancel.setEnabled(False)
+            self.worker.cancel()
+
+    def _append_log(self, line: str) -> None:
+        self.log_view.appendPlainText(line)
+        sb = self.log_view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _on_task_started(self, tid: str, idx: int, total: int) -> None:
+        task = TASK_BY_ID[tid]
+        self.current_task_lbl.setText(f"[{idx}/{total}] {task.name}…")
+        lbl = self.status_labels.get(tid)
+        if lbl:
+            lbl.setText("Running…")
+            lbl.setStyleSheet("font-size: 8.5pt; color: #3498db; font-weight: 600;")
+
+    def _on_task_finished(self, tid: str, success: bool, msg: str) -> None:
+        self.progress_bar.setValue(self.progress_bar.value() + 1)
+        lbl = self.status_labels.get(tid)
+        if lbl:
+            if success:
+                lbl.setText("Done")
+                lbl.setStyleSheet("font-size: 8.5pt; color: #2ecc71; font-weight: 600;")
+            else:
+                lbl.setText("Failed")
+                lbl.setStyleSheet("font-size: 8.5pt; color: #e74c3c; font-weight: 600;")
+
+    def _on_all_finished(self, succeeded: int, failed: int, cancelled: bool) -> None:
+        self.worker = None
+        self._set_controls_running(False)
+        self._update_run_button_label()
+        if cancelled:
+            self.current_task_lbl.setText("Cancelled")
+        elif failed > 0:
+            self.current_task_lbl.setText(f"Finished with {failed} error(s)")
+        else:
+            self.current_task_lbl.setText(f"Completed ({succeeded} task(s))")
+        self._refresh_statuses()
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            reply = QtWidgets.QMessageBox.question(
+                self,
+                "Setup in Progress",
+                "Tasks are currently running. Cancel and close TekSetup?",
+                _MSG_YES | _MSG_NO,
+                _MSG_NO,
+            )
+            if reply != _MSG_YES:
+                event.ignore()
+                return
+            self.worker.cancel()
+            self.worker.wait(3000)
+        if self.status_loader is not None and self.status_loader.isRunning():
+            self.status_loader.wait(3000)
+        event.accept()
+
+
+def launch_gui() -> int:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app.setApplicationName(__app_name__)
+    app.setApplicationVersion(__version__)
+    if hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("org.tekzel.teksetup")
+
+    sysinfo = detect_system()
+    win = TekSetupWindow(sysinfo)
+    win.show()
+    return app.exec() if hasattr(app, "exec") else app.exec_()

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""TekSetup — Post-install Linux setup assistant for KDE Neon and Linux Mint."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from teksetup import __app_name__, __version__
+from teksetup.catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, get_preset_tasks
+from teksetup.runner import CommandRunner
+from teksetup.system_info import detect_system
+
+
+def _run_cli(args: argparse.Namespace) -> int:
+    sysinfo = detect_system()
+    print(f"{__app_name__} v{__version__}")
+    print(f"Detected: {sysinfo.summary_line}")
+    print(f"Recommended preset: {sysinfo.recommended_preset}\n")
+
+    if args.list:
+        print("Presets:")
+        for pid, pdata in PRESETS.items():
+            rec = " (recommended)" if pid == sysinfo.recommended_preset else ""
+            print(f"  - {pid:<12} {pdata['label']}{rec}")
+        print("\nTasks:")
+        for cat in CATEGORIES:
+            print(f"\n  [{cat}]")
+            for t in TASKS:
+                if t.category != cat:
+                    continue
+                status = ""
+                if t.check_fn:
+                    _, st = t.check_fn(sysinfo)
+                    status = f" [{st}]"
+                elif t.kde_only and not sysinfo.is_kde:
+                    status = " [KDE Plasma 6 only]"
+                print(f"    {t.id:<24} {t.name}{status}")
+        return 0
+
+    if args.tasks:
+        task_ids = [tid.strip() for tid in args.tasks.split(",") if tid.strip()]
+        unknown = [tid for tid in task_ids if tid not in TASK_BY_ID]
+        if unknown:
+            print(f"Error: unknown task ID(s): {', '.join(unknown)}", file=sys.stderr)
+            return 2
+    else:
+        task_ids = get_preset_tasks(args.preset or "auto", sysinfo)
+
+    needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in task_ids)
+    if needs_sudo and not args.dry_run and not CommandRunner.has_cached_sudo():
+        print("Administrator privileges required. Running sudo -v ...")
+        if os.system("sudo -v") != 0:
+            print("sudo authentication failed.", file=sys.stderr)
+            return 1
+
+    options = {
+        "fastfetch_on_terminal": not args.no_fastfetch_bashrc,
+        "plasmadesign_git_dev": args.plasmadesign_git,
+        "auto_install_drivers": args.auto_drivers,
+        "theme_archive_path": args.theme_archive or "",
+        "dotfiles_source": args.dotfiles or "",
+    }
+
+    runner = CommandRunner(log_cb=print, dry_run=args.dry_run)
+    if needs_sudo and not args.dry_run:
+        runner.start_sudo_keepalive()
+
+    failed = 0
+    try:
+        for idx, tid in enumerate(task_ids, start=1):
+            task = TASK_BY_ID[tid]
+            print(f"\n--- [{idx}/{len(task_ids)}] {task.name} ---")
+            try:
+                task.runner(runner, sysinfo, options)
+                print(f"[OK] {task.name}")
+            except Exception as exc:
+                failed += 1
+                print(f"[ERROR] {task.name}: {exc}", file=sys.stderr)
+    finally:
+        runner.stop_sudo_keepalive()
+
+    return 1 if failed else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="teksetup",
+        description="Post-install Linux setup assistant for KDE Neon and Linux Mint.",
+    )
+    parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
+    parser.add_argument("--cli", action="store_true", help="Run in terminal/CLI mode instead of GUI")
+    parser.add_argument("--list", action="store_true", help="List available presets and tasks")
+    parser.add_argument(
+        "--preset",
+        choices=["auto", *PRESETS.keys()],
+        default="auto",
+        help="Preset to execute in --cli mode (default: auto)",
+    )
+    parser.add_argument(
+        "--tasks",
+        help="Comma-separated list of specific task IDs to execute in --cli mode",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned actions without modifying the system",
+    )
+    parser.add_argument("--plasmadesign-git", action="store_true", help="Install PlasmaDesign from git")
+    parser.add_argument("--auto-drivers", action="store_true", help="Auto-install recommended drivers")
+    parser.add_argument("--no-fastfetch-bashrc", action="store_true", help="Don't add fastfetch to .bashrc")
+    parser.add_argument("--theme-archive", help="Path to a PlasmaDesign portable .tar.gz theme archive")
+    parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
+
+    args = parser.parse_args()
+
+    if args.list or args.cli or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return _run_cli(args)
+
+    from teksetup.gui import launch_gui
+
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
