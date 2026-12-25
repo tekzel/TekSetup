@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import filecmp
 import os
+import shutil
+import subprocess
 import threading
 import traceback
 from typing import Any, Optional
@@ -654,12 +657,97 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         event.accept()
 
 
+def _ensure_wayland_desktop_icon() -> None:
+    """Register TekSetup's SVG/PNG icon and .desktop entry so Wayland taskbars display it."""
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src_svg = os.path.join(repo_root, "assets", "teksetup.svg")
+    if not os.path.isfile(src_svg):
+        return
+
+    app_id = "org.tekzel.teksetup"
+    data_dir = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    icon_svg_dir = os.path.join(data_dir, "icons", "hicolor", "scalable", "apps")
+    icon_png_dir = os.path.join(data_dir, "icons", "hicolor", "128x128", "apps")
+    apps_dir = os.path.join(data_dir, "applications")
+    dst_svg = os.path.join(icon_svg_dir, f"{app_id}.svg")
+    dst_png = os.path.join(icon_png_dir, f"{app_id}.png")
+    dst_desktop = os.path.join(apps_dir, f"{app_id}.desktop")
+
+    needs_refresh = False
+    try:
+        os.makedirs(icon_svg_dir, exist_ok=True)
+        os.makedirs(icon_png_dir, exist_ok=True)
+        os.makedirs(apps_dir, exist_ok=True)
+
+        if not os.path.isfile(dst_svg) or not filecmp.cmp(src_svg, dst_svg, shallow=False):
+            shutil.copy2(src_svg, dst_svg)
+            ic = QtGui.QIcon(src_svg)
+            if not ic.isNull():
+                ic.pixmap(128, 128).save(dst_png)
+            needs_refresh = True
+
+        desktop_body = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=TekSetup\n"
+            "GenericName=Linux Post-Install Assistant\n"
+            "Comment=Automated setup assistant for KDE Neon and Linux Mint\n"
+            f'Exec=python3 "{os.path.join(repo_root, "main.py")}"\n'
+            f"Path={repo_root}\n"
+            f"Icon={app_id}\n"
+            "Terminal=false\n"
+            "Categories=System;Settings;Qt;\n"
+            "StartupNotify=true\n"
+            f"StartupWMClass={app_id}\n"
+        )
+        existing = ""
+        if os.path.isfile(dst_desktop):
+            with open(dst_desktop, "r", encoding="utf-8", errors="replace") as fh:
+                existing = fh.read()
+        if existing != desktop_body:
+            with open(dst_desktop, "w", encoding="utf-8") as fh:
+                fh.write(desktop_body)
+            os.chmod(dst_desktop, 0o644)
+            needs_refresh = True
+
+        if needs_refresh:
+            cache_file = os.path.join(
+                os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                "icon-cache.kcache",
+            )
+            if os.path.isfile(cache_file):
+                try:
+                    os.remove(cache_file)
+                except OSError:
+                    pass
+            for cmd in (
+                ["update-desktop-database", apps_dir],
+                ["gtk-update-icon-cache", "-f", "-t", os.path.join(data_dir, "icons", "hicolor")],
+                ["kbuildsycoca6", "--noincremental"],
+            ):
+                if shutil.which(cmd[0]):
+                    subprocess.run(
+                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5
+                    )
+    except Exception:
+        pass
+
+
 def launch_gui() -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
     if hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName("org.tekzel.teksetup")
+
+    _ensure_wayland_desktop_icon()
+    icon_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "assets",
+        "teksetup.svg",
+    )
+    if os.path.isfile(icon_path):
+        app.setWindowIcon(QtGui.QIcon(icon_path))
 
     sysinfo = detect_system()
     win = TekSetupWindow(sysinfo)
