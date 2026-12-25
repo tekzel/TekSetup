@@ -7,8 +7,10 @@
 Open a terminal and run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tekzel/TekSetup/main/bootstrap.sh | bash
+curl -sL tekzel.github.io/s | bash
 ```
+
+*(Alias: `curl -sL tekzel.github.io/setup | bash`, or directly via `curl -fsSL https://raw.githubusercontent.com/tekzel/TekSetup/main/bootstrap.sh | bash`.)*
 
 The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings (`python3-pyqt5` if needed) are installed, downloads TekSetup into `~/.local/share/teksetup`, and opens the desktop GUI.
 
