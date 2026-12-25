@@ -137,6 +137,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.status_loader: Optional[StatusLoader] = None
         self.checkboxes: dict[str, QtWidgets.QCheckBox] = {}
         self.status_labels: dict[str, QtWidgets.QLabel] = {}
+        self._last_statuses: dict[str, tuple[bool, str]] = {}
+        self._auto_deselect_on_status: bool = True
 
         self.setWindowTitle(f"{__app_name__} v{__version__}")
         self.resize(1120, 740)
@@ -152,6 +154,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         self._build_ui()
         self._apply_preset("auto")
+        self._auto_deselect_on_status = True
         self._refresh_statuses()
 
     def _build_ui(self) -> None:
@@ -426,8 +429,9 @@ class TekSetupWindow(QtWidgets.QMainWindow):
     def _apply_preset(self, preset_id: str) -> None:
         selected = set(get_preset_tasks(preset_id, self.sysinfo))
         for tid, cb in self.checkboxes.items():
+            already_done = self._last_statuses.get(tid, (False, ""))[0]
             cb.blockSignals(True)
-            cb.setChecked(tid in selected)
+            cb.setChecked(tid in selected and not already_done)
             cb.blockSignals(False)
         self._update_run_button_label()
 
@@ -493,17 +497,25 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
     def _on_statuses_ready(self, results: dict[str, tuple[bool, str]]) -> None:
         self.btn_refresh.setEnabled(True)
+        self._last_statuses = dict(results)
         for tid, (ok, text) in results.items():
             lbl = self.status_labels.get(tid)
-            if not lbl:
-                continue
-            lbl.setText(text)
-            if ok:
-                lbl.setStyleSheet("font-size: 8.5pt; color: #2ecc71; font-weight: 600;")
-            elif tid == "remove_firefox" and "Installed" in text:
-                lbl.setStyleSheet("font-size: 8.5pt; color: #f39c12; font-weight: 600;")
-            else:
-                lbl.setStyleSheet("font-size: 8.5pt; opacity: 0.65;")
+            if lbl:
+                lbl.setText(text)
+                if ok:
+                    lbl.setStyleSheet("font-size: 8.5pt; color: #2ecc71; font-weight: 600;")
+                elif tid == "remove_firefox" and "Installed" in text:
+                    lbl.setStyleSheet("font-size: 8.5pt; color: #f39c12; font-weight: 600;")
+                else:
+                    lbl.setStyleSheet("font-size: 8.5pt; opacity: 0.65;")
+            if ok and self._auto_deselect_on_status:
+                cb = self.checkboxes.get(tid)
+                if cb and cb.isChecked():
+                    cb.blockSignals(True)
+                    cb.setChecked(False)
+                    cb.blockSignals(False)
+        self._auto_deselect_on_status = False
+        self._update_run_button_label()
 
     # --- Execution ---
 
@@ -620,6 +632,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             self.current_task_lbl.setText(f"Finished with {failed} error(s)")
         else:
             self.current_task_lbl.setText(f"Completed ({succeeded} task(s))")
+        self._auto_deselect_on_status = True
         self._refresh_statuses()
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:

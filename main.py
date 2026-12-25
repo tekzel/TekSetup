@@ -50,7 +50,19 @@ def _run_cli(args: argparse.Namespace) -> int:
             print(f"Error: unknown task ID(s): {', '.join(unknown)}", file=sys.stderr)
             return 2
     else:
-        task_ids = get_preset_tasks(args.preset or "auto", sysinfo)
+        raw_ids = get_preset_tasks(args.preset or "auto", sysinfo)
+        task_ids = []
+        for tid in raw_ids:
+            task = TASK_BY_ID[tid]
+            if not args.force and task.check_fn is not None:
+                already_done, status_msg = task.check_fn(sysinfo)
+                if already_done:
+                    print(f"[SKIP] {task.name} ({status_msg})")
+                    continue
+            task_ids.append(tid)
+        if not task_ids:
+            print("All tasks in this preset are already accomplished! (Use --force to re-run them.)")
+            return 0
 
     needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in task_ids)
     if needs_sudo and not args.dry_run and not CommandRunner.has_cached_sudo():
@@ -111,6 +123,11 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="Print planned actions without modifying the system",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-run preset tasks even if already installed/accomplished",
     )
     parser.add_argument("--plasmadesign-git", action="store_true", help="Install PlasmaDesign from git")
     parser.add_argument("--auto-drivers", action="store_true", help="Auto-install recommended drivers")
