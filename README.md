@@ -37,7 +37,7 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
   - **Starship Prompt:** Installs Starship via the official installer and wires it into both `fish` and `bash`.
   - **JetBrainsMono Nerd Font:** Downloads the latest Nerd Fonts release into `~/.local/share/fonts/JetBrainsMonoNerdFont` and refreshes `fc-cache`.
   - **Bundled Configs (`configs/`):** Installs curated Fish, Starship, and Konsole configurations with automatic `.teksetup.bak` backups.
-  - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Stormy Night**, **Crimson Nocturne**, **Emerald Chaos**, **Peachy Creme**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
+  - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Stormy Night**, **Crimson Nocturne**, **Emerald Chaos**, **Peachy Creme**, **Peachy Coffee**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
   - Optional custom dotfiles Git repo or local folder importer.
 - **Safe & Transparent:** Live installed-status badges, **Dry Run** preview mode, live streaming log console, cancellation support, and single-prompt `sudo` keepalive.
 

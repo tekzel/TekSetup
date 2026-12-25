@@ -26,7 +26,14 @@
       "name": "Peachy Creme",
       "filename": "Peachy_Creme_Plasma6_Theme.tar.gz",
       "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Peachy_Creme_Plasma6_Theme.tar.gz",
-      "sha256": "6f97d52e67a7a43e91c90bf6d4338d18d408e6d1f4d93c37f2686b59f4aeb8e1"
+      "sha256": "cecdfd8ff85b227e176ed708302f176e8cd72fa574eec195a4ffd76430aa21ce"
+    },
+    {
+      "id": "peachy-coffee",
+      "name": "Peachy Coffee",
+      "filename": "Peachy_Coffee_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Peachy_Coffee_Plasma6_Theme.tar.gz",
+      "sha256": "90c1c742cde18915992a10da92a70420c8b0b22452aaa299cd33f187119e4c2f"
     }
   ]
 }
