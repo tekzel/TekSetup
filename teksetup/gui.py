@@ -12,6 +12,7 @@ from .catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, SetupTask, get_pres
 from .qt_compat import QT_BINDING, QThread, Qt, QtCore, QtGui, QtWidgets, Signal
 from .runner import CancelledError, CommandRunner
 from .system_info import SystemInfo, detect_system
+from .tasks.desktop import load_theme_catalog
 
 # Cross-binding enum helpers (PySide6 & PyQt5)
 _ORIENT_H = getattr(Qt, "Orientation", Qt).Horizontal
@@ -258,16 +259,30 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.opt_auto_drivers.setChecked(False)
         opt_layout.addWidget(self.opt_auto_drivers)
 
-        # Theme archive picker
-        theme_row = QtWidgets.QHBoxLayout()
+        # Plasma 6 Theme selector dropdown
+        theme_pick_row = QtWidgets.QHBoxLayout()
+        theme_pick_row.addWidget(QtWidgets.QLabel("Plasma 6 Theme:"))
+        self.opt_theme_combo = QtWidgets.QComboBox()
+        for theme in load_theme_catalog():
+            self.opt_theme_combo.addItem(theme["name"], theme["id"])
+        self.opt_theme_combo.addItem("Custom .tar.gz file…", "custom")
+        self.opt_theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        theme_pick_row.addWidget(self.opt_theme_combo, 1)
+        opt_layout.addLayout(theme_pick_row)
+
+        # Custom theme archive picker (shown/enabled when Custom is chosen)
+        self.custom_theme_widget = QtWidgets.QWidget()
+        theme_row = QtWidgets.QHBoxLayout(self.custom_theme_widget)
+        theme_row.setContentsMargins(0, 0, 0, 0)
         theme_row.addWidget(QtWidgets.QLabel("Custom Theme (.tar.gz):"))
         self.opt_theme_archive = QtWidgets.QLineEdit()
-        self.opt_theme_archive.setPlaceholderText("Optional: PlasmaDesign portable theme archive")
+        self.opt_theme_archive.setPlaceholderText("Select a PlasmaDesign portable theme archive")
         btn_browse_theme = QtWidgets.QPushButton("Browse…")
         btn_browse_theme.clicked.connect(self._browse_theme_archive)
         theme_row.addWidget(self.opt_theme_archive, 1)
         theme_row.addWidget(btn_browse_theme)
-        opt_layout.addLayout(theme_row)
+        self.custom_theme_widget.setVisible(self.opt_theme_combo.currentData() == "custom")
+        opt_layout.addWidget(self.custom_theme_widget)
 
         # Dotfiles repo/folder
         dot_row = QtWidgets.QHBoxLayout()
@@ -432,6 +447,10 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.btn_run.setText(f"{prefix} Selected ({count})")
         self.btn_run.setEnabled(count > 0 and self.worker is None)
 
+    def _on_theme_combo_changed(self) -> None:
+        is_custom = self.opt_theme_combo.currentData() == "custom"
+        self.custom_theme_widget.setVisible(is_custom)
+
     def _browse_theme_archive(self) -> None:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
@@ -441,8 +460,11 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         )
         if path:
             self.opt_theme_archive.setText(path)
-            if "apply_stormy_night" in self.checkboxes:
-                self.checkboxes["apply_stormy_night"].setChecked(True)
+            custom_idx = self.opt_theme_combo.findData("custom")
+            if custom_idx >= 0:
+                self.opt_theme_combo.setCurrentIndex(custom_idx)
+            if "apply_plasma_theme" in self.checkboxes:
+                self.checkboxes["apply_plasma_theme"].setChecked(True)
 
     def _browse_dotfiles_dir(self) -> None:
         path = QtWidgets.QFileDialog.getExistingDirectory(
@@ -490,6 +512,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             "fastfetch_on_terminal": self.opt_fastfetch_bashrc.isChecked(),
             "plasmadesign_git_dev": self.opt_plasmadesign_git.isChecked(),
             "auto_install_drivers": self.opt_auto_drivers.isChecked(),
+            "selected_theme_id": self.opt_theme_combo.currentData() or "",
             "theme_archive_path": self.opt_theme_archive.text().strip(),
             "dotfiles_source": self.opt_dotfiles.text().strip(),
         }

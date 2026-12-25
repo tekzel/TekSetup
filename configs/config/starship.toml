@@ -1,0 +1,53 @@
+# Reset the format to a simple list of modules
+format = """
+$custom_line_one$username$hostname$custom_bracket_open$directory$custom_bracket_close$fill$cmd_duration$time
+$character"""
+
+[fill]
+symbol = " " # This pushes the time and duration to the far right
+
+[time]
+disabled = false
+# \uf017 is the Nerd Font 'Clock' icon
+format = "󱑒 [$time]($style) " 
+style = "bold yellow"
+time_format = "%-I:%M %p"
+
+[cmd_duration]
+min_time = 2000 # Only shows if the command took more than 2 seconds (2000ms)
+format = "took [$duration]($style) "
+style = "italic gray"
+
+[custom.line_one]
+command = "echo '┌──('"
+when = "true"
+style = "bold green"
+
+[username]
+show_always = true
+style_user = "bold blue"
+format = "[$user]($style)"
+
+[hostname]
+ssh_only = false
+style = "bold blue"
+format = "[@$hostname]($style)"
+
+[custom.bracket_open]
+command = "echo ')─['"
+when = "true"
+style = "bold green"
+
+[directory]
+style = "bold cyan"
+truncation_length = 3
+format = " [$path]($style)"
+
+[custom.bracket_close]
+command = "echo ']'"
+when = "true"
+style = "bold green"
+
+[character]
+success_symbol = "[└─#](bold green) "
+error_symbol = "[└─#](bold red) "

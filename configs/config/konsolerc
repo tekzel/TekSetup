@@ -1,0 +1,11 @@
+[Desktop Entry]
+DefaultProfile=TokyoNights.profile
+
+[General]
+ConfigVersion=1
+
+[MainWindow]
+MenuBar=Disabled
+
+[UiSettings]
+ColorScheme=NightCity

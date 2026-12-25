@@ -1,7 +1,10 @@
-"""Desktop, theme, shell, and dotfiles customization tasks."""
+"""Desktop, theme, shell, bundled configs, and dotfiles customization tasks."""
 
 from __future__ import annotations
 
+import filecmp
+import hashlib
+import json
 import os
 import shutil
 import tarfile
@@ -10,11 +13,97 @@ from typing import Any
 
 from ..runner import CommandRunner
 from ..system_info import SystemInfo
+from .apps import _download_file
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+THEMES_DIR = os.path.join(REPO_ROOT, "themes")
+THEMES_CATALOG_PATH = os.path.join(THEMES_DIR, "catalog.json")
+BUNDLED_CONFIGS_DIR = os.path.join(REPO_ROOT, "configs")
+THEME_CACHE_DIR = os.path.expanduser("~/.cache/teksetup/themes")
 
 BASHRC_PATH = os.path.expanduser("~/.bashrc")
 FISH_CONFIG_PATH = os.path.expanduser("~/.config/fish/config.fish")
 MARKER_START = "# >>> TekSetup shell config >>>"
 MARKER_END = "# <<< TekSetup shell config <<<"
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest().lower()
+
+
+def load_theme_catalog() -> list[dict[str, str]]:
+    """Return available Plasma 6 themes from themes/catalog.json plus local themes/*.tar.gz."""
+    entries: list[dict[str, str]] = []
+    seen_filenames: set[str] = set()
+
+    if os.path.isfile(THEMES_CATALOG_PATH):
+        try:
+            with open(THEMES_CATALOG_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            for item in data.get("themes", []):
+                entry = {
+                    "id": str(item.get("id", "")).strip(),
+                    "name": str(item.get("name", "")).strip(),
+                    "filename": str(item.get("filename", "")).strip(),
+                    "url": str(item.get("url", "")).strip(),
+                    "sha256": str(item.get("sha256", "")).strip().lower(),
+                }
+                if entry["id"] and entry["name"]:
+                    entries.append(entry)
+                    if entry["filename"]:
+                        seen_filenames.add(entry["filename"])
+        except Exception:
+            pass
+
+    if os.path.isdir(THEMES_DIR):
+        for fname in sorted(os.listdir(THEMES_DIR)):
+            if not fname.endswith((".tar.gz", ".tgz")) or fname in seen_filenames:
+                continue
+            stem = fname.replace(".tar.gz", "").replace(".tgz", "")
+            pretty = stem.replace("_Plasma6_Theme", "").replace("_", " ").strip()
+            tid = pretty.lower().replace(" ", "-")
+            entries.append(
+                {
+                    "id": tid,
+                    "name": f"{pretty} (Local)",
+                    "filename": fname,
+                    "url": "",
+                    "sha256": "",
+                    "local_path": os.path.join(THEMES_DIR, fname),
+                }
+            )
+
+    return entries
+
+
+def _bundled_config_pairs(sysinfo: SystemInfo) -> list[tuple[str, str]]:
+    """Map TekSetup/configs/{config,local}/... files to ~/.config/... and ~/.local/..."""
+    pairs: list[tuple[str, str]] = []
+    if not os.path.isdir(BUNDLED_CONFIGS_DIR):
+        return pairs
+
+    home = os.path.expanduser("~")
+    top_map = {
+        "config": os.path.join(home, ".config"),
+        "local": os.path.join(home, ".local"),
+    }
+
+    for folder_name, target_base in top_map.items():
+        src_base = os.path.join(BUNDLED_CONFIGS_DIR, folder_name)
+        if not os.path.isdir(src_base):
+            continue
+        for root, _, files in os.walk(src_base):
+            for fname in sorted(files):
+                src = os.path.join(root, fname)
+                rel = os.path.relpath(src, src_base)
+                dst = os.path.join(target_base, rel)
+                pairs.append((src, dst))
+
+    return pairs
 
 
 def _upsert_marked_block(path: str, block: str, runner: CommandRunner) -> None:
@@ -40,6 +129,11 @@ def _upsert_marked_block(path: str, block: str, runner: CommandRunner) -> None:
         fh.write(updated)
 
 
+# ---------------------------------------------------------------------------
+# Status detectors
+# ---------------------------------------------------------------------------
+
+
 def check_shell_config(sysinfo: SystemInfo) -> tuple[bool, str]:
     configured: list[str] = []
     if os.path.isfile(BASHRC_PATH):
@@ -48,20 +142,37 @@ def check_shell_config(sysinfo: SystemInfo) -> tuple[bool, str]:
                 configured.append("bash")
     if os.path.isfile(FISH_CONFIG_PATH):
         with open(FISH_CONFIG_PATH, "r", encoding="utf-8", errors="replace") as fh:
-            if MARKER_START in fh.read():
+            content = fh.read()
+            if MARKER_START in content or ("starship init fish" in content and "fish_add_path" in content):
                 configured.append("fish")
     if configured:
         return True, f"Configured ({', '.join(configured)})"
     return False, "Not configured"
 
 
-def check_stormy_night(sysinfo: SystemInfo) -> tuple[bool, str]:
+def check_bundled_configs(sysinfo: SystemInfo) -> tuple[bool, str]:
+    pairs = _bundled_config_pairs(sysinfo)
+    if not pairs:
+        return False, "No bundled configs"
+    matched = sum(1 for src, dst in pairs if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False))
+    total = len(pairs)
+    if matched == total:
+        return True, f"Synced ({matched}/{total} files)"
+    if matched > 0:
+        return False, f"Partial ({matched}/{total} files)"
+    return False, f"Not installed ({total} files)"
+
+
+def check_plasma_theme(sysinfo: SystemInfo) -> tuple[bool, str]:
     if not sysinfo.is_kde:
         return False, "KDE Plasma 6 only"
-    scheme = os.path.expanduser("~/.local/share/color-schemes/StormyNight.colors")
-    if os.path.isfile(scheme):
-        return True, "Installed"
-    return False, "Not installed"
+    themes = load_theme_catalog()
+    return False, f"{len(themes)} themes available" if themes else "Ready"
+
+
+# ---------------------------------------------------------------------------
+# Shell configuration helpers & task
+# ---------------------------------------------------------------------------
 
 
 def update_bash_config(runner: CommandRunner, options: dict[str, Any]) -> None:
@@ -96,12 +207,26 @@ def update_bash_config(runner: CommandRunner, options: dict[str, Any]) -> None:
 
 
 def update_fish_config(runner: CommandRunner, options: dict[str, Any]) -> None:
+    # Avoid duplicating hooks if user already installed bundled config.fish with starship + PATH
+    if os.path.isfile(FISH_CONFIG_PATH) and not runner.dry_run:
+        with open(FISH_CONFIG_PATH, "r", encoding="utf-8", errors="replace") as fh:
+            existing = fh.read()
+        if (
+            MARKER_START not in existing
+            and "starship init fish" in existing
+            and "$HOME/.local/bin" in existing
+        ):
+            runner.log(
+                f"{FISH_CONFIG_PATH} already includes Starship and ~/.local/bin PATH — leaving intact."
+            )
+            return
+
     run_fastfetch = bool(options.get("fastfetch_on_terminal", True))
 
     lines = [
         MARKER_START,
-        "if test -d \"$HOME/.local/bin\"",
-        "    fish_add_path \"$HOME/.local/bin\"",
+        'if test -d "$HOME/.local/bin"',
+        '    fish_add_path "$HOME/.local/bin"',
         "end",
         "if status is-interactive",
         "    set -g fish_greeting",
@@ -133,69 +258,160 @@ def task_configure_shell(
         update_fish_config(runner, options)
 
 
-def task_apply_stormy_night(
+# ---------------------------------------------------------------------------
+# Bundled Configs task
+# ---------------------------------------------------------------------------
+
+
+def task_install_bundled_configs(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    pairs = _bundled_config_pairs(sysinfo)
+    if not pairs:
+        runner.log("No bundled configuration files found in TekSetup/configs.")
+        return
+
+    runner.log(f"Installing {len(pairs)} bundled configuration file(s) (fish, starship, Konsole)...")
+    if runner.dry_run:
+        for src, dst in pairs:
+            runner.log(f"[DRY RUN] Copy {os.path.relpath(src, BUNDLED_CONFIGS_DIR)} -> {dst}")
+        return
+
+    copied = 0
+    unchanged = 0
+    for src, dst in pairs:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+            unchanged += 1
+            continue
+        if os.path.exists(dst) and not os.path.islink(dst):
+            backup = dst + ".teksetup.bak"
+            if not os.path.exists(backup):
+                shutil.copy2(dst, backup)
+                runner.log(f"  Backed up existing {dst} -> {backup}")
+        shutil.copy2(src, dst)
+        copied += 1
+        runner.log(f"  Installed {dst}")
+
+    runner.log(f"Bundled configs complete: {copied} updated, {unchanged} already up to date.")
+
+
+# ---------------------------------------------------------------------------
+# Plasma 6 Theme Bundle task (dropdown / catalog / custom .tar.gz)
+# ---------------------------------------------------------------------------
+
+
+def _install_theme_archive(archive_path: str, runner: CommandRunner) -> None:
+    if runner.dry_run:
+        runner.log(f"[DRY RUN] Extract {archive_path} and execute bundled install.sh")
+        return
+
+    if not os.path.isfile(archive_path):
+        raise RuntimeError(f"Theme archive not found: {archive_path}")
+
+    with tempfile.TemporaryDirectory(prefix="teksetup-theme-") as tmpdir:
+        runner.log(f"Extracting {os.path.basename(archive_path)}...")
+        with tarfile.open(archive_path, "r:*") as tf:
+            tf.extractall(tmpdir)
+
+        install_sh = None
+        for root, _, files in os.walk(tmpdir):
+            if "install.sh" in files:
+                install_sh = os.path.join(root, "install.sh")
+                break
+        if not install_sh:
+            raise RuntimeError(f"No install.sh found inside {archive_path}")
+
+        runner.log("Running theme bundle install.sh...")
+        runner.run(["bash", install_sh], cwd=os.path.dirname(install_sh))
+
+
+def task_apply_plasma_theme(
     runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
 ) -> None:
     if not sysinfo.is_kde and not runner.dry_run:
-        runner.log("Skipping Stormy Night theme: current desktop is not KDE Plasma 6.")
+        runner.log("Skipping KDE Plasma 6 theme: current desktop is not KDE Plasma 6.")
         return
 
+    selected_id = (options.get("selected_theme_id") or "").strip()
     custom_archive = (options.get("theme_archive_path") or "").strip()
-    if custom_archive:
-        archive_path = os.path.expanduser(custom_archive)
-        if not os.path.isfile(archive_path) and not runner.dry_run:
-            raise RuntimeError(f"Theme archive not found: {archive_path}")
-        runner.log(f"Installing portable PlasmaDesign theme archive: {archive_path}")
-        if runner.dry_run:
-            runner.log(f"[DRY RUN] Extract {archive_path} and execute install.sh")
-            return
-        with tempfile.TemporaryDirectory(prefix="teksetup-theme-") as tmpdir:
-            with tarfile.open(archive_path, "r:*") as tf:
-                tf.extractall(tmpdir)
-            install_sh = None
-            for root, _, files in os.walk(tmpdir):
-                if "install.sh" in files:
-                    install_sh = os.path.join(root, "install.sh")
-                    break
-            if not install_sh:
-                raise RuntimeError("No install.sh found inside theme archive.")
-            runner.run(["bash", install_sh])
+
+    # 1. Explicit custom archive path
+    if selected_id == "custom" or (not selected_id and custom_archive):
+        if not custom_archive:
+            raise RuntimeError("Custom theme selected, but no .tar.gz file path was provided.")
+        _install_theme_archive(os.path.expanduser(custom_archive), runner)
         return
 
-    # 2. Try PlasmaDesign's built-in Stormy Night (Dark) preset via headless Python
-    pd_candidates = [
-        "/usr/share/plasmadesign",
-        os.path.expanduser("~/Projects/PlasmaDesign"),
-    ]
-    pd_dir = next((d for d in pd_candidates if os.path.isfile(os.path.join(d, "theme_builder.py"))), None)
-    if pd_dir:
-        runner.log(f"Applying PlasmaDesign's 'Stormy Night (Dark)' preset using {pd_dir}...")
-        py_snippet = (
-            "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from theme_model import build_presets; "
-            "from theme_builder import install_theme_to_host; "
-            "presets = build_presets(); "
-            "spec = presets.get('Stormy Night (Dark)') or next(iter(presets.values())); "
-            "res = install_theme_to_host(spec, apply_now=True); "
-            "print('Installed Stormy Night theme:', res.get('theme_name', 'Stormy Night'))"
-        )
-        runner.run(
-            ["python3", "-c", py_snippet, pd_dir],
-            env={"QT_QPA_PLATFORM": "offscreen"},
-        )
-        return
+    # 2. Catalog / local themes lookup
+    catalog = load_theme_catalog()
+    if not catalog:
+        raise RuntimeError("No themes found in TekSetup/themes/catalog.json.")
 
-    # 3. Fallback: standalone StormyNightTheme installer script if present
-    standalone = os.path.expanduser("~/Projects/StormyNightTheme/install_stormy_night.py")
-    if os.path.isfile(standalone):
-        runner.log(f"Running standalone Stormy Night installer: {standalone}")
-        runner.run(["python3", standalone])
-        return
+    entry = None
+    if selected_id:
+        for item in catalog:
+            if item["id"] == selected_id or item["name"].lower() == selected_id.lower():
+                entry = item
+                break
+        if entry is None:
+            # Maybe user passed a file path via --theme
+            expanded = os.path.expanduser(selected_id)
+            if os.path.isfile(expanded):
+                _install_theme_archive(expanded, runner)
+                return
+            raise RuntimeError(f"Unknown theme '{selected_id}'. Available: {', '.join(i['id'] for i in catalog)}")
+    else:
+        entry = catalog[0]
 
-    runner.log(
-        "Stormy Night theme skipped: install PlasmaDesign first or specify a portable "
-        "theme .tar.gz archive in Customization Options."
+    runner.log(f"Selected KDE Plasma 6 theme: {entry['name']}")
+
+    # Use local file in TekSetup/themes/ if present
+    local_candidate = entry.get("local_path") or (
+        os.path.join(THEMES_DIR, entry["filename"]) if entry.get("filename") else ""
     )
+    if local_candidate and os.path.isfile(local_candidate):
+        _install_theme_archive(local_candidate, runner)
+        return
+
+    # Otherwise download on demand from GitHub Release with SHA-256 verification & local cache
+    url = entry.get("url", "")
+    if not url:
+        raise RuntimeError(f"Theme '{entry['name']}' has no local file or download URL.")
+
+    filename = entry.get("filename") or f"{entry['id']}.tar.gz"
+    cached_path = os.path.join(THEME_CACHE_DIR, filename)
+    expected_sha = entry.get("sha256", "")
+
+    if runner.dry_run:
+        runner.log(f"[DRY RUN] Download {url} -> {cached_path}, verify SHA-256, extract & run install.sh")
+        return
+
+    need_download = True
+    if os.path.isfile(cached_path):
+        if not expected_sha or _sha256_file(cached_path) == expected_sha:
+            runner.log(f"Using cached theme archive: {cached_path}")
+            need_download = False
+
+    if need_download:
+        os.makedirs(THEME_CACHE_DIR, exist_ok=True)
+        _download_file(url, cached_path, runner)
+        if expected_sha:
+            runner.log("Verifying SHA-256 checksum...")
+            actual = _sha256_file(cached_path)
+            if actual != expected_sha:
+                os.remove(cached_path)
+                raise RuntimeError(
+                    f"Theme checksum mismatch for {filename}!\n  Expected: {expected_sha}\n  Got:      {actual}"
+                )
+            runner.log("SHA-256 verified OK.")
+
+    _install_theme_archive(cached_path, runner)
+
+
+# ---------------------------------------------------------------------------
+# Custom external dotfiles importer
+# ---------------------------------------------------------------------------
 
 
 def task_apply_dotfiles(
@@ -203,7 +419,7 @@ def task_apply_dotfiles(
 ) -> None:
     source = (options.get("dotfiles_source") or "").strip()
     if not source:
-        runner.log("No dotfiles Git URL or local folder configured — skipping.")
+        runner.log("No custom dotfiles Git URL or local folder configured — skipping.")
         return
 
     if source.startswith(("http://", "https://", "git@")):
@@ -232,7 +448,6 @@ def task_apply_dotfiles(
             runner.run(["bash", candidate], cwd=dot_dir)
             return
 
-    # No install script: safely copy hidden dotfiles into $HOME (backing up originals)
     home = os.path.expanduser("~")
     copied = 0
     for entry in os.listdir(dot_dir):

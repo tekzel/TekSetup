@@ -11,6 +11,7 @@ from teksetup import __app_name__, __version__
 from teksetup.catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, get_preset_tasks
 from teksetup.runner import CommandRunner
 from teksetup.system_info import detect_system
+from teksetup.tasks.desktop import load_theme_catalog
 
 
 def _run_cli(args: argparse.Namespace) -> int:
@@ -37,6 +38,9 @@ def _run_cli(args: argparse.Namespace) -> int:
                 elif t.kde_only and not sysinfo.is_kde:
                     status = " [KDE Plasma 6 only]"
                 print(f"    {t.id:<24} {t.name}{status}")
+        print("\nPlasma 6 Themes (--theme):")
+        for theme in load_theme_catalog():
+            print(f"  - {theme['id']:<18} {theme['name']}")
         return 0
 
     if args.tasks:
@@ -59,6 +63,7 @@ def _run_cli(args: argparse.Namespace) -> int:
         "fastfetch_on_terminal": not args.no_fastfetch_bashrc,
         "plasmadesign_git_dev": args.plasmadesign_git,
         "auto_install_drivers": args.auto_drivers,
+        "selected_theme_id": "custom" if args.theme_archive else (args.theme or ""),
         "theme_archive_path": args.theme_archive or "",
         "dotfiles_source": args.dotfiles or "",
     }
@@ -110,7 +115,11 @@ def main() -> int:
     parser.add_argument("--plasmadesign-git", action="store_true", help="Install PlasmaDesign from git")
     parser.add_argument("--auto-drivers", action="store_true", help="Auto-install recommended drivers")
     parser.add_argument("--no-fastfetch-bashrc", action="store_true", help="Don't add fastfetch to .bashrc")
-    parser.add_argument("--theme-archive", help="Path to a PlasmaDesign portable .tar.gz theme archive")
+    parser.add_argument(
+        "--theme",
+        help="Plasma 6 theme ID from catalog (e.g. stormy-night, crimson-nocturne, emerald-chaos, peachy-creme)",
+    )
+    parser.add_argument("--theme-archive", help="Path to a custom PlasmaDesign portable .tar.gz theme archive")
     parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
 
     args = parser.parse_args()

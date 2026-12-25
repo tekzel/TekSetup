@@ -24,17 +24,20 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
   - **Floorp Web Browser:** Installs from Flathub and sets as default browser.
   - **fastfetch:** Official PPA with automatic GitHub Release `.deb` fallback.
   - **Superfile (`spf`):** Modern TUI file browser installed directly from GitHub Releases into `/usr/local/bin/spf`.
+  - **micro & eza:** Modern terminal text editor (`micro`) and icon-enabled `ls` replacement (`eza`) via APT.
+  - **Konsole:** Installs KDE Konsole (and sets it as the default terminal on Linux Mint/Cinnamon).
   - **pCloud Drive:** Fetches the latest official AppImage via pCloud's release API, verifies its SHA-512 checksum, installs FUSE 2, extracts its icon, and adds a launcher entry.
   - **Gear Lever:** Installs Flathub's AppImage manager.
   - **ArtCraft Launcher:** Configures the official ArtCraft OCI Flatpak repo and installs ArtCraft Launcher.
   - **Google Antigravity App & CLI (`agy`):** Configures Google's official APT repo for Antigravity App and installs the standalone `agy` CLI.
+  - **Timeshift:** Installs the Timeshift system snapshot & restore utility via APT.
   - **PlasmaDesign:** Installs the latest `.deb` from `tekzel/PlasmaDesign` GitHub Releases (automatically falling back to cloning the git repo + `./install-desktop.sh` if no release `.deb` exists yet, or when dev mode is checked).
 - **Desktop & Customization:**
   - **Fish Shell:** Installs `fish`, sets it as your default login shell (`chsh`), disables the default greeting, and writes clean marker-guarded config in `~/.config/fish/config.fish`.
   - **Starship Prompt:** Installs Starship via the official installer and wires it into both `fish` and `bash`.
   - **JetBrainsMono Nerd Font:** Downloads the latest Nerd Fonts release into `~/.local/share/fonts/JetBrainsMonoNerdFont` and refreshes `fc-cache`.
-  - Configures `~/.bashrc` and `~/.config/fish/config.fish` (`~/.local/bin` on `PATH` + Starship hook + optional `fastfetch` greeting, marker-guarded).
-  - Applies **Stormy Night** (or a custom PlasmaDesign `.tar.gz` theme archive) on KDE Plasma 6.
+  - **Bundled Configs (`configs/`):** Installs curated Fish, Starship, and Konsole configurations with automatic `.teksetup.bak` backups.
+  - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Stormy Night**, **Crimson Nocturne**, **Emerald Chaos**, **Peachy Creme**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
   - Optional custom dotfiles Git repo or local folder importer.
 - **Safe & Transparent:** Live installed-status badges, **Dry Run** preview mode, live streaming log console, cancellation support, and single-prompt `sudo` keepalive.
 

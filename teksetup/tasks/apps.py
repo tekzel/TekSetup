@@ -243,6 +243,71 @@ def check_jetbrains_nerd_font(sysinfo: SystemInfo) -> tuple[bool, str]:
     return False, "Not installed"
 
 
+def check_timeshift(sysinfo: SystemInfo) -> tuple[bool, str]:
+    if _dpkg_installed("timeshift") or shutil.which("timeshift"):
+        try:
+            out = subprocess.check_output(
+                ["dpkg-query", "-W", "-f=${Version}", "timeshift"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            ).strip()
+            if out:
+                ver = out.split("-")[0]
+                return True, f"Installed ({ver})"
+        except Exception:
+            pass
+        return True, "Installed"
+    return False, "Not installed"
+
+
+def check_micro(sysinfo: SystemInfo) -> tuple[bool, str]:
+    micro_bin = shutil.which("micro")
+    if micro_bin:
+        try:
+            out = subprocess.check_output(
+                [micro_bin, "--version"], stderr=subprocess.DEVNULL, text=True, timeout=3
+            ).strip()
+            for line in out.splitlines():
+                if line.lower().startswith("version:"):
+                    return True, f"Installed ({line.split(':', 1)[1].strip()})"
+        except Exception:
+            pass
+        return True, "Installed"
+    return False, "Not installed"
+
+
+def check_eza(sysinfo: SystemInfo) -> tuple[bool, str]:
+    eza_bin = shutil.which("eza")
+    if eza_bin:
+        try:
+            out = subprocess.check_output(
+                [eza_bin, "--version"], stderr=subprocess.DEVNULL, text=True, timeout=3
+            ).strip()
+            for line in out.splitlines():
+                if line.startswith("v"):
+                    return True, f"Installed ({line.split()[0]})"
+        except Exception:
+            pass
+        return True, "Installed"
+    return False, "Not installed"
+
+
+def check_konsole(sysinfo: SystemInfo) -> tuple[bool, str]:
+    if _dpkg_installed("konsole") or shutil.which("konsole"):
+        try:
+            out = subprocess.check_output(
+                ["konsole", "--version"], stderr=subprocess.DEVNULL, text=True, timeout=3
+            ).strip()
+            parts = out.split()
+            if len(parts) >= 2:
+                return True, f"Installed ({parts[-1]})"
+        except Exception:
+            pass
+        return True, "Installed"
+    return False, "Not installed"
+
+
 # ---------------------------------------------------------------------------
 # Task runners
 # ---------------------------------------------------------------------------
@@ -700,3 +765,89 @@ def task_install_jetbrains_nerd_font(
     if shutil.which("fc-cache"):
         runner.log("Refreshing font cache (fc-cache)...")
         runner.run(["fc-cache", "-f", os.path.expanduser("~/.local/share/fonts")], check=False)
+
+
+def task_install_timeshift(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    if _dpkg_installed("timeshift") and not runner.dry_run:
+        runner.log("Timeshift is already installed.")
+        return
+    runner.log("Installing Timeshift system restore utility via APT...")
+    runner.run(["apt-get", "update"], sudo=True)
+    runner.run(["apt-get", "install", "-y", "timeshift"], sudo=True)
+
+
+def task_install_micro(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    if shutil.which("micro") and not runner.dry_run:
+        runner.log("micro editor is already installed.")
+        return
+    runner.log("Installing micro terminal text editor via APT...")
+    runner.run(["apt-get", "update"], sudo=True)
+    runner.run(["apt-get", "install", "-y", "micro"], sudo=True)
+
+
+def task_install_eza(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    if shutil.which("eza") and not runner.dry_run:
+        runner.log("eza is already installed.")
+        return
+    rc, _ = runner.capture(["apt-cache", "show", "eza"])
+    if rc == 0 or runner.dry_run:
+        runner.log("Installing eza (modern ls replacement) via APT...")
+        runner.run(["apt-get", "update"], sudo=True)
+        runner.run(["apt-get", "install", "-y", "eza"], sudo=True)
+        return
+
+    # Fallback for older Ubuntu/Mint releases without eza in stock repos
+    runner.log("Adding official gierens APT repository for eza...")
+    runner.run(["mkdir", "-p", "/etc/apt/keyrings"], sudo=True)
+    runner.run(
+        "wget -qO- https://raw.githubusercontent.com/eza-community/eza/main/deb.asc "
+        "| gpg --dearmor --yes -o /etc/apt/keyrings/gierens.gpg",
+        sudo=True,
+        shell=True,
+    )
+    runner.run(
+        'echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" '
+        "> /etc/apt/sources.list.d/gierens.list",
+        sudo=True,
+        shell=True,
+    )
+    runner.run(["apt-get", "update"], sudo=True)
+    runner.run(["apt-get", "install", "-y", "eza"], sudo=True)
+
+
+def task_install_konsole(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    if not shutil.which("konsole") or runner.dry_run:
+        runner.log("Installing Konsole terminal emulator via APT...")
+        runner.run(["apt-get", "update"], sudo=True)
+        runner.run(["apt-get", "install", "-y", "konsole"], sudo=True)
+    else:
+        runner.log("Konsole is already installed.")
+
+    # On Linux Mint / Cinnamon, make Konsole the default terminal emulator
+    if sysinfo.is_mint or "cinnamon" in sysinfo.desktop_env.lower():
+        if shutil.which("gsettings"):
+            runner.log("Setting Konsole as Cinnamon's default terminal...")
+            runner.run(
+                [
+                    "gsettings",
+                    "set",
+                    "org.cinnamon.desktop.default-applications.terminal",
+                    "exec",
+                    "konsole",
+                ],
+                check=False,
+            )
+    if shutil.which("update-alternatives") and (os.path.isfile("/usr/bin/konsole") or runner.dry_run):
+        runner.run(
+            ["update-alternatives", "--set", "x-terminal-emulator", "/usr/bin/konsole"],
+            sudo=True,
+            check=False,
+        )

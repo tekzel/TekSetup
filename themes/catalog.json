@@ -1,0 +1,32 @@
+{
+  "themes": [
+    {
+      "id": "stormy-night",
+      "name": "Stormy Night",
+      "filename": "Stormy_Night_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Stormy_Night_Plasma6_Theme.tar.gz",
+      "sha256": "b880dcb3b84d0cccd10c0a33c24c2203bf913779e9d86b583065917b6873e2ed"
+    },
+    {
+      "id": "crimson-nocturne",
+      "name": "Crimson Nocturne",
+      "filename": "Crimson_Nocturne_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Crimson_Nocturne_Plasma6_Theme.tar.gz",
+      "sha256": "6ca20c574f8026d26c0c978f255dcf043594b801994125857754f76eb214b628"
+    },
+    {
+      "id": "emerald-chaos",
+      "name": "Emerald Chaos",
+      "filename": "Emerald_Chaos_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Emerald_Chaos_Plasma6_Theme.tar.gz",
+      "sha256": "00a19bd30b997f5b60fa5f91a71c6f3ed7abeefddc970e16f021fede09be41c8"
+    },
+    {
+      "id": "peachy-creme",
+      "name": "Peachy Creme",
+      "filename": "Peachy_Creme_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Peachy_Creme_Plasma6_Theme.tar.gz",
+      "sha256": "6f97d52e67a7a43e91c90bf6d4338d18d408e6d1f4d93c37f2686b59f4aeb8e1"
+    }
+  ]
+}
