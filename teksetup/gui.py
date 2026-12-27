@@ -13,7 +13,7 @@ from typing import Any, Optional
 from . import __app_name__, __version__
 from .catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, SetupTask, get_preset_tasks
 from .qt_compat import QT_BINDING, QThread, Qt, QtCore, QtGui, QtWidgets, Signal
-from .runner import CancelledError, CommandRunner
+from .runner import CancelledError, CommandRunner, summarize_error
 from .system_info import SystemInfo, detect_system
 from .tasks.desktop import load_theme_catalog
 
@@ -64,6 +64,7 @@ class SetupWorker(QThread):
         succeeded = 0
         failed = 0
         cancelled = False
+        failures: list[tuple[str, str]] = []
         total = len(self.task_ids)
 
         needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in self.task_ids if tid in TASK_BY_ID)
@@ -94,9 +95,10 @@ class SetupWorker(QThread):
                     break
                 except Exception as exc:
                     failed += 1
-                    msg = str(exc) or exc.__class__.__name__
-                    self.task_finished.emit(tid, False, msg)
-                    self.log_line.emit(f"[ERROR] {task.name}: {msg}")
+                    short_reason = summarize_error(exc)
+                    failures.append((task.name, short_reason))
+                    self.task_finished.emit(tid, False, short_reason)
+                    self.log_line.emit(f"[ERROR] {task.name}: {short_reason}")
                     self.log_line.emit(traceback.format_exc().rstrip() + "\n")
         finally:
             self._runner.stop_sudo_keepalive()
@@ -107,6 +109,10 @@ class SetupWorker(QThread):
             + " ==="
         )
         self.log_line.emit(summary)
+        if failures:
+            self.log_line.emit("Failed operations:")
+            for task_name, reason in failures:
+                self.log_line.emit(f"  • {task_name}: {reason}")
         self.all_finished.emit(succeeded, failed, cancelled)
 
 
@@ -612,6 +618,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         lbl = self.status_labels.get(tid)
         if lbl:
             lbl.setText("Running…")
+            lbl.setToolTip("")
             lbl.setStyleSheet("font-size: 8.5pt; color: #3498db; font-weight: 600;")
 
     def _on_task_finished(self, tid: str, success: bool, msg: str) -> None:
@@ -620,9 +627,11 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         if lbl:
             if success:
                 lbl.setText("Done")
+                lbl.setToolTip("")
                 lbl.setStyleSheet("font-size: 8.5pt; color: #2ecc71; font-weight: 600;")
             else:
                 lbl.setText("Failed")
+                lbl.setToolTip(msg)
                 lbl.setStyleSheet("font-size: 8.5pt; color: #e74c3c; font-weight: 600;")
 
     def _on_all_finished(self, succeeded: int, failed: int, cancelled: bool) -> None:

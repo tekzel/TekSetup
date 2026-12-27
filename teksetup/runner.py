@@ -2,16 +2,96 @@
 
 from __future__ import annotations
 
+import collections
 import os
+import re
 import shlex
 import subprocess
 import threading
 import time
-from typing import Callable, Optional
+import urllib.error
+from typing import Callable, Iterable, Optional
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_ERROR_LINE_RE = re.compile(
+    r"(?:^|\b)("
+    r"e:|error:|err:|fatal:|critical:|failed|failure|exception|"
+    r"permission denied|not found|no such file|unable to|cannot |could not|"
+    r"timed out|connection refused|temporary failure|checksum|mismatch|"
+    r"unmet dependencies|broken packages|could not get lock|dpkg: error|"
+    r"curl: \(\d+\)|flatpak:|pkcon:"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _truncate(text: str, max_len: int = 180) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip() + "…"
+
+
+def _extract_error_detail(lines: Iterable[str], max_len: int = 160) -> str:
+    """Pick the most informative error line from recent command output."""
+    cleaned: list[str] = []
+    for raw in lines:
+        stripped = _ANSI_ESCAPE_RE.sub("", raw).strip()
+        if stripped:
+            cleaned.append(stripped)
+    if not cleaned:
+        return ""
+    for line in reversed(cleaned):
+        if _ERROR_LINE_RE.search(line):
+            return _truncate(line, max_len)
+    return _truncate(cleaned[-1], max_len)
+
+
+def _shorten_cmd(cmd_display: str, max_len: int = 64) -> str:
+    """Shorten a shell command string for compact failure summaries."""
+    text = " ".join(cmd_display.split())
+    if text.startswith("sudo "):
+        text = text[5:].lstrip()
+    return _truncate(text, max_len)
 
 
 class CancelledError(RuntimeError):
     """Raised when the user cancels a running setup job."""
+
+
+class CommandFailedError(RuntimeError):
+    """Raised when a subprocess exits with a non-zero status code."""
+
+    def __init__(self, cmd_display: str, returncode: int, detail: str = "") -> None:
+        self.cmd_display = cmd_display
+        self.returncode = returncode
+        self.detail = detail
+        msg = f"Command failed (exit {returncode}): {cmd_display}"
+        if detail:
+            msg = f"{msg} — {detail}"
+        super().__init__(msg)
+
+
+def summarize_error(exc: Exception, max_len: int = 200) -> str:
+    """Return a concise, single-line description of why a task failed."""
+    if isinstance(exc, CommandFailedError):
+        short_cmd = _shorten_cmd(exc.cmd_display)
+        if exc.detail:
+            text = f"{short_cmd} failed (exit {exc.returncode}): {exc.detail}"
+        else:
+            text = f"{short_cmd} failed with exit code {exc.returncode}"
+    elif isinstance(exc, urllib.error.HTTPError):
+        text = f"HTTP {exc.code} {exc.reason}"
+        if getattr(exc, "url", None):
+            text = f"{text} ({exc.url})"
+    elif isinstance(exc, urllib.error.URLError):
+        text = f"Network error: {exc.reason}"
+    else:
+        raw = str(exc).strip()
+        first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+        text = first_line or exc.__class__.__name__
+    return _truncate(text, max_len)
 
 
 class CommandRunner:
@@ -150,10 +230,14 @@ class CommandRunner:
             shell=use_shell,
         )
         self._current_proc = proc
+        recent_lines: collections.deque[str] = collections.deque(maxlen=30)
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
-                self.log(line.rstrip("\n"))
+                clean_line = line.rstrip("\n")
+                self.log(clean_line)
+                if clean_line.strip():
+                    recent_lines.append(clean_line)
                 if self.cancel_event.is_set():
                     proc.terminate()
                     break
@@ -163,7 +247,8 @@ class CommandRunner:
 
         self.check_cancelled()
         if check and rc != 0:
-            raise RuntimeError(f"Command failed (exit {rc}): {display}")
+            detail = _extract_error_detail(recent_lines)
+            raise CommandFailedError(display, rc, detail)
         return rc
 
     def capture(self, cmd: list[str], timeout: int = 10) -> tuple[int, str]:

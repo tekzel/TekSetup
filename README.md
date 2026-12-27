@@ -18,7 +18,7 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
 
 - **Distro-Aware Presets:** Automatically detects **KDE Neon** vs **Linux Mint** (and desktop environment / session / architecture) and pre-selects the right preset:
   - Uses `pkcon` on KDE Neon and `apt` on Linux Mint for system updates.
-  - Pre-selects KDE Plasma 6 items (**PlasmaDesign** & **Stormy Night** theme) only when KDE Plasma 6 is detected.
+  - Pre-selects KDE Plasma 6 items (**PlasmaDesign** & pre-packaged Plasma 6 themes) only when KDE Plasma 6 is detected.
   - Installs `mint-meta-codecs` on Mint or non-interactive GStreamer/FFmpeg codecs on Neon/Ubuntu.
 - **Included Applications & System Tasks:**
   - **System Setup:** Full system update, Flathub setup, CLI essentials + FUSE 2 + codecs, hardware drivers check (with optional auto-install).
@@ -39,7 +39,7 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
   - **Starship Prompt:** Installs Starship via the official installer and wires it into both `fish` and `bash`.
   - **JetBrainsMono Nerd Font:** Downloads the latest Nerd Fonts release into `~/.local/share/fonts/JetBrainsMonoNerdFont` and refreshes `fc-cache`.
   - **Bundled Configs (`configs/`):** Installs curated Fish, Starship, and Konsole configurations with automatic `.teksetup.bak` backups.
-  - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Stormy Night**, **Crimson Nocturne**, **Emerald Chaos**, **Peachy Creme**, **Peachy Coffee**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
+  - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Aquamarine**, **Citrine**, **Emerald**, **Ruby**, **Sapphire**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
   - Optional custom dotfiles Git repo or local folder importer.
 - **Safe & Transparent:** Live installed-status badges, **Dry Run** preview mode, live streaming log console, cancellation support, and single-prompt `sudo` keepalive.
 

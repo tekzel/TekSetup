@@ -1,39 +1,39 @@
 {
   "themes": [
     {
-      "id": "stormy-night",
-      "name": "Stormy Night",
-      "filename": "Stormy_Night_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Stormy_Night_Plasma6_Theme.tar.gz",
-      "sha256": "b880dcb3b84d0cccd10c0a33c24c2203bf913779e9d86b583065917b6873e2ed"
+      "id": "aquamarine",
+      "name": "Aquamarine",
+      "filename": "Aquamarine_Dream_Dark_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Aquamarine_Dream_Dark_Plasma6_Theme.tar.gz",
+      "sha256": "f6646fb917baf4d2b0d079168bc285b9958dd74bea3c619e53de0cf39c700fe6"
     },
     {
-      "id": "crimson-nocturne",
-      "name": "Crimson Nocturne",
-      "filename": "Crimson_Nocturne_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Crimson_Nocturne_Plasma6_Theme.tar.gz",
-      "sha256": "6ca20c574f8026d26c0c978f255dcf043594b801994125857754f76eb214b628"
+      "id": "citrine",
+      "name": "Citrine",
+      "filename": "Citrine_Glimmer_Dark_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Citrine_Glimmer_Dark_Plasma6_Theme.tar.gz",
+      "sha256": "adf2fb4225b828466476f3bb04ca7590fa862d50bed23ddda25a64a146093517"
     },
     {
-      "id": "emerald-chaos",
-      "name": "Emerald Chaos",
+      "id": "emerald",
+      "name": "Emerald",
       "filename": "Emerald_Chaos_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Emerald_Chaos_Plasma6_Theme.tar.gz",
-      "sha256": "00a19bd30b997f5b60fa5f91a71c6f3ed7abeefddc970e16f021fede09be41c8"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Emerald_Chaos_Plasma6_Theme.tar.gz",
+      "sha256": "dc00ad55ec5b7d582568152516504ac6f8830d5ee9c1fa3b1d0413a3f8e10ec7"
     },
     {
-      "id": "peachy-creme",
-      "name": "Peachy Creme",
-      "filename": "Peachy_Creme_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Peachy_Creme_Plasma6_Theme.tar.gz",
-      "sha256": "cecdfd8ff85b227e176ed708302f176e8cd72fa574eec195a4ffd76430aa21ce"
+      "id": "ruby",
+      "name": "Ruby",
+      "filename": "Ruby_Explosion_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Ruby_Explosion_Plasma6_Theme.tar.gz",
+      "sha256": "5788db0a0b3473559d98d8357e3f571e3d66b51b2261ab7e3b3e3a843bf06497"
     },
     {
-      "id": "peachy-coffee",
-      "name": "Peachy Coffee",
-      "filename": "Peachy_Coffee_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v1/Peachy_Coffee_Plasma6_Theme.tar.gz",
-      "sha256": "90c1c742cde18915992a10da92a70420c8b0b22452aaa299cd33f187119e4c2f"
+      "id": "sapphire",
+      "name": "Sapphire",
+      "filename": "Sapphire_Fire_Plasma6_Theme.tar.gz",
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Sapphire_Fire_Plasma6_Theme.tar.gz",
+      "sha256": "22d1e37224a885d01e4c141ce6df506ae73b100bce7016de269da1137c0bacbb"
     }
   ]
 }

@@ -9,7 +9,7 @@ import sys
 
 from teksetup import __app_name__, __version__
 from teksetup.catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, get_preset_tasks
-from teksetup.runner import CommandRunner
+from teksetup.runner import CommandRunner, summarize_error
 from teksetup.system_info import detect_system
 from teksetup.tasks.desktop import load_theme_catalog
 
@@ -84,21 +84,30 @@ def _run_cli(args: argparse.Namespace) -> int:
     if needs_sudo and not args.dry_run:
         runner.start_sudo_keepalive()
 
-    failed = 0
+    succeeded = 0
+    failures: list[tuple[str, str]] = []
     try:
         for idx, tid in enumerate(task_ids, start=1):
             task = TASK_BY_ID[tid]
             print(f"\n--- [{idx}/{len(task_ids)}] {task.name} ---")
             try:
                 task.runner(runner, sysinfo, options)
+                succeeded += 1
                 print(f"[OK] {task.name}")
             except Exception as exc:
-                failed += 1
-                print(f"[ERROR] {task.name}: {exc}", file=sys.stderr)
+                short_reason = summarize_error(exc)
+                failures.append((task.name, short_reason))
+                print(f"[ERROR] {task.name}: {short_reason}", file=sys.stderr)
     finally:
         runner.stop_sudo_keepalive()
 
-    return 1 if failed else 0
+    print(f"\n=== Finished: {succeeded} succeeded, {len(failures)} failed ===")
+    if failures:
+        print("Failed operations:")
+        for task_name, reason in failures:
+            print(f"  • {task_name}: {reason}")
+
+    return 1 if failures else 0
 
 
 def main() -> int:
@@ -134,7 +143,7 @@ def main() -> int:
     parser.add_argument("--no-fastfetch-bashrc", action="store_true", help="Don't add fastfetch to .bashrc")
     parser.add_argument(
         "--theme",
-        help="Plasma 6 theme ID from catalog (e.g. stormy-night, crimson-nocturne, emerald-chaos, peachy-creme)",
+        help="Plasma 6 theme ID from catalog (e.g. aquamarine, citrine, emerald, ruby, sapphire)",
     )
     parser.add_argument("--theme-archive", help="Path to a custom PlasmaDesign portable .tar.gz theme archive")
     parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
