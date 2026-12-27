@@ -14,11 +14,12 @@ import tempfile
 import urllib.request
 from typing import Any
 
+from .. import __repo_url__, __version__
 from ..runner import CommandRunner
 from ..system_info import SystemInfo
 from .system import ensure_libfuse2, task_enable_flathub
 
-USER_AGENT = "TekSetup/0.1 (+https://github.com/tekzel/TekSetup)"
+USER_AGENT = f"TekSetup/{__version__} (+{__repo_url__})"
 
 
 def _http_json(url: str, timeout: int = 20) -> Any:
