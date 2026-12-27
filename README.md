@@ -41,7 +41,7 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
   - **Bundled Configs (`configs/`):** Installs curated Fish, Starship, and Konsole configurations with automatic `.teksetup.bak` backups.
   - **KDE Plasma 6 Theme Selector (`themes/catalog.json`):** Choose from pre-packaged PlasmaDesign theme bundles (**Aquamarine**, **Citrine**, **Emerald**, **Ruby**, **Sapphire**) downloaded on demand from GitHub Releases with SHA-256 verification, or pick any custom `.tar.gz` archive.
   - Optional custom dotfiles Git repo or local folder importer.
-- **Safe & Transparent:** Live installed-status badges, **Dry Run** preview mode, live streaming log console, cancellation support, and single-prompt `sudo` keepalive.
+- **Safe & Transparent:** Automatic startup version check with one-click self-update (pass `--no-update-check` to skip), live installed-status badges, **Dry Run** preview mode, live streaming log console with per-task failure summaries, cancellation support, and single-prompt `sudo` keepalive.
 
 ## Running Locally & CLI Mode
 

@@ -12,6 +12,7 @@ from teksetup.catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, get_preset_
 from teksetup.runner import CommandRunner, summarize_error
 from teksetup.system_info import detect_system
 from teksetup.tasks.desktop import load_theme_catalog
+from teksetup.updater import apply_self_update, check_for_update
 
 
 def _run_cli(args: argparse.Namespace) -> int:
@@ -19,6 +20,28 @@ def _run_cli(args: argparse.Namespace) -> int:
     print(f"{__app_name__} v{__version__}")
     print(f"Detected: {sysinfo.summary_line}")
     print(f"Recommended preset: {sysinfo.recommended_preset}\n")
+
+    if not args.no_update_check:
+        update_info = check_for_update(timeout=4.0)
+        if update_info is not None:
+            print(
+                f"[UPDATE] TekSetup v{update_info.latest} is available "
+                f"(current: v{update_info.current})."
+            )
+            if not args.list and sys.stdin.isatty():
+                try:
+                    answer = input("Update TekSetup now and restart? [y/N]: ").strip().lower()
+                except EOFError:
+                    answer = ""
+                if answer in ("y", "yes"):
+                    ok, msg = apply_self_update(log_cb=print)
+                    if ok:
+                        print(msg)
+                        print("Restarting TekSetup...\n")
+                        os.execv(sys.executable, [sys.executable, *sys.argv])
+                    print(f"[ERROR] Update failed: {msg}\n", file=sys.stderr)
+            else:
+                print()
 
     if args.list:
         print("Presets:")
@@ -147,6 +170,11 @@ def main() -> int:
     )
     parser.add_argument("--theme-archive", help="Path to a custom PlasmaDesign portable .tar.gz theme archive")
     parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
+    parser.add_argument(
+        "--no-update-check",
+        action="store_true",
+        help="Skip checking GitHub for a newer TekSetup version on startup",
+    )
 
     args = parser.parse_args()
 
@@ -155,7 +183,7 @@ def main() -> int:
 
     from teksetup.gui import launch_gui
 
-    return launch_gui()
+    return launch_gui(skip_update_check=args.no_update_check)
 
 
 if __name__ == "__main__":

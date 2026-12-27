@@ -6,6 +6,7 @@ import filecmp
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import traceback
 from typing import Any, Optional
@@ -16,6 +17,7 @@ from .qt_compat import QT_BINDING, QThread, Qt, QtCore, QtGui, QtWidgets, Signal
 from .runner import CancelledError, CommandRunner, summarize_error
 from .system_info import SystemInfo, detect_system
 from .tasks.desktop import load_theme_catalog
+from .updater import REPO_ROOT, UpdateInfo, apply_self_update, check_for_update
 
 # Cross-binding enum helpers (PySide6 & PyQt5)
 _ORIENT_H = getattr(Qt, "Orientation", Qt).Horizontal
@@ -138,12 +140,37 @@ class StatusLoader(QThread):
         self.statuses_ready.emit(results)
 
 
+class UpdateChecker(QThread):
+    """Checks GitHub in the background for a newer TekSetup version."""
+
+    update_available = Signal(object)
+
+    def run(self) -> None:
+        info = check_for_update(timeout=5.0)
+        if info is not None:
+            self.update_available.emit(info)
+
+
+class UpdateWorker(QThread):
+    """Runs TekSetup self-update off the UI thread."""
+
+    log_line = Signal(str)
+    finished_update = Signal(bool, str)
+
+    def run(self) -> None:
+        ok, msg = apply_self_update(log_cb=self.log_line.emit)
+        self.finished_update.emit(ok, msg)
+
+
 class TekSetupWindow(QtWidgets.QMainWindow):
-    def __init__(self, sysinfo: SystemInfo) -> None:
+    def __init__(self, sysinfo: SystemInfo, skip_update_check: bool = False) -> None:
         super().__init__()
         self.sysinfo = sysinfo
         self.worker: Optional[SetupWorker] = None
         self.status_loader: Optional[StatusLoader] = None
+        self.update_checker: Optional[UpdateChecker] = None
+        self.update_worker: Optional[UpdateWorker] = None
+        self._pending_update: Optional[UpdateInfo] = None
         self.checkboxes: dict[str, QtWidgets.QCheckBox] = {}
         self.status_labels: dict[str, QtWidgets.QLabel] = {}
         self._last_statuses: dict[str, tuple[bool, str]] = {}
@@ -165,6 +192,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self._apply_preset("auto")
         self._auto_deselect_on_status = True
         self._refresh_statuses()
+        if not skip_update_check:
+            self._check_for_updates()
 
     def _build_ui(self) -> None:
         central = QtWidgets.QWidget()
@@ -210,9 +239,20 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.btn_refresh = QtWidgets.QPushButton("Refresh Status")
         self.btn_refresh.clicked.connect(self._refresh_statuses)
 
+        self.btn_update = QtWidgets.QPushButton("Update Available")
+        self.btn_update.setToolTip("Download the latest TekSetup version and restart")
+        self.btn_update.setStyleSheet(
+            "QPushButton { font-weight: bold; color: #ffffff; background-color: #2980b9; "
+            "border-radius: 4px; padding: 4px 10px; }"
+            "QPushButton:hover { background-color: #3498db; }"
+        )
+        self.btn_update.setVisible(False)
+        self.btn_update.clicked.connect(self._prompt_and_update)
+
         preset_col.addWidget(btn_all)
         preset_col.addWidget(btn_none)
         preset_col.addWidget(self.btn_refresh)
+        preset_col.addWidget(self.btn_update)
         header_layout.addLayout(preset_col)
 
         root.addWidget(header_frame)
@@ -494,6 +534,71 @@ class TekSetupWindow(QtWidgets.QMainWindow):
     def _clear_log(self) -> None:
         self.log_view.clear()
 
+    # --- Version Check & Self-Update ---
+
+    def _check_for_updates(self) -> None:
+        if self.update_checker is not None and self.update_checker.isRunning():
+            return
+        self.update_checker = UpdateChecker(self)
+        self.update_checker.update_available.connect(self._on_update_available)
+        self.update_checker.start()
+
+    def _on_update_available(self, info: UpdateInfo) -> None:
+        self._pending_update = info
+        self.btn_update.setText(f"Update to v{info.latest}")
+        self.btn_update.setVisible(True)
+        if self.worker is None and self.update_worker is None:
+            self._prompt_and_update()
+
+    def _prompt_and_update(self) -> None:
+        if self._pending_update is None:
+            return
+        if (self.worker is not None and self.worker.isRunning()) or (
+            self.update_worker is not None and self.update_worker.isRunning()
+        ):
+            return
+
+        info = self._pending_update
+        reply = QtWidgets.QMessageBox.question(
+            self,
+            "Update Available",
+            f"TekSetup v{info.latest} is available (you are running v{info.current}).\n\n"
+            "Would you like to update now and restart TekSetup?",
+            _MSG_YES | _MSG_NO,
+            _MSG_YES,
+        )
+        if reply != _MSG_YES:
+            return
+
+        self._set_controls_running(True)
+        self.btn_cancel.setEnabled(False)
+        self.btn_update.setEnabled(False)
+        self.current_task_lbl.setText(f"Updating to v{info.latest}…")
+        self._append_log(f"=== Updating TekSetup (v{info.current} -> v{info.latest}) ===")
+
+        self.update_worker = UpdateWorker(self)
+        self.update_worker.log_line.connect(self._append_log)
+        self.update_worker.finished_update.connect(self._on_update_finished)
+        self.update_worker.start()
+
+    def _on_update_finished(self, ok: bool, msg: str) -> None:
+        self.update_worker = None
+        if ok:
+            self._append_log(f"[OK] {msg}")
+            self._append_log("Restarting TekSetup...")
+            subprocess.Popen(
+                [sys.executable, os.path.join(REPO_ROOT, "main.py"), *sys.argv[1:]],
+                cwd=REPO_ROOT,
+            )
+            QtWidgets.QApplication.quit()
+            return
+
+        self._set_controls_running(False)
+        self.btn_update.setEnabled(True)
+        self.current_task_lbl.setText("Update failed")
+        self._append_log(f"[ERROR] Update failed: {msg}\n")
+        QtWidgets.QMessageBox.warning(self, "Update Failed", msg)
+
     # --- Status Refresh ---
 
     def _refresh_statuses(self) -> None:
@@ -663,6 +768,10 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             self.worker.wait(3000)
         if self.status_loader is not None and self.status_loader.isRunning():
             self.status_loader.wait(3000)
+        if self.update_checker is not None and self.update_checker.isRunning():
+            self.update_checker.wait(3000)
+        if self.update_worker is not None and self.update_worker.isRunning():
+            self.update_worker.wait(5000)
         event.accept()
 
 
@@ -742,7 +851,7 @@ def _ensure_wayland_desktop_icon() -> None:
         pass
 
 
-def launch_gui() -> int:
+def launch_gui(skip_update_check: bool = False) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
@@ -759,6 +868,6 @@ def launch_gui() -> int:
         app.setWindowIcon(QtGui.QIcon(icon_path))
 
     sysinfo = detect_system()
-    win = TekSetupWindow(sysinfo)
+    win = TekSetupWindow(sysinfo, skip_update_check=skip_update_check)
     win.show()
     return app.exec() if hasattr(app, "exec") else app.exec_()
