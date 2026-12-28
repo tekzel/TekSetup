@@ -460,8 +460,14 @@ class TestCatalogPresetsAndThemeSafety(unittest.TestCase):
     def test_task_registered_in_catalog(self) -> None:
         self.assertIn("install_kde_plasma", TASK_BY_ID)
         task = TASK_BY_ID["install_kde_plasma"]
-        self.assertEqual(task.category, "System Setup")
+        self.assertEqual(task.category, "KDE Plasma 6")
         self.assertTrue(task.needs_sudo)
+        kde_tasks = [t.id for t in TASKS if t.category == "KDE Plasma 6"]
+        self.assertEqual(
+            kde_tasks,
+            ["install_kde_plasma", "apply_plasma_theme", "install_plasmadesign"],
+        )
+        self.assertEqual(TASK_BY_ID["install_konsole"].category, "Applications")
 
     def test_remove_firefox_precedes_update_system(self) -> None:
         task_ids = [t.id for t in TASKS]
@@ -505,20 +511,20 @@ class TestCatalogPresetsAndThemeSafety(unittest.TestCase):
         )
         self.assertNotIn("install_kde_plasma", get_preset_tasks("auto", existing_kde))
 
-    def test_apply_plasma_theme_skips_safely_when_kde_not_running(self) -> None:
-        # Even if Plasma 6 is installed on disk, user is still logged into Cinnamon before rebooting
+    def test_apply_plasma_theme_skips_when_kde_not_installed(self) -> None:
         sysinfo = _make_sysinfo(
             desktop_env="Cinnamon",
-            has_plasma6=True,
+            has_plasma6=False,
             is_running_kde=False,
-            installed_plasma_version="6.6.4",
+            installed_plasma_version="",
         )
         logs: list[str] = []
         runner = CommandRunner(log_cb=logs.append, dry_run=False)
-        task_apply_plasma_theme(runner, sysinfo, {"selected_theme_id": "aquamarine"})
+        with mock.patch("teksetup.tasks.desktop.find_plasma_session_files", return_value=[]):
+            task_apply_plasma_theme(runner, sysinfo, {"selected_theme_id": "aquamarine"})
         output = "\n".join(logs)
         self.assertIn("Skipping KDE Plasma 6 theme", output)
-        self.assertIn("Reboot or log out", output)
+        self.assertIn("not installed", output)
 
 
 class TestGuiKdeBannerAndOptions(unittest.TestCase):
@@ -564,9 +570,16 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             w1._set_all_checked(True)
             self.assertFalse(w1.checkboxes["install_konsole"].isChecked())
             self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
-            # Unchecking KDE install re-enables standalone Konsole
+            # Unchecking KDE install re-enables standalone Konsole and grays out inline KDE options
             w1.checkboxes["install_kde_plasma"].setChecked(False)
             self.assertTrue(w1.checkboxes["install_konsole"].isEnabled())
+            self.assertFalse(w1.opt_kde_dm.isEnabled())
+            self.assertFalse(w1.opt_kde_x11.isEnabled())
+            # Re-checking re-enables inline KDE options and grays out standalone Konsole
+            w1.checkboxes["install_kde_plasma"].setChecked(True)
+            self.assertTrue(w1.opt_kde_dm.isEnabled())
+            self.assertTrue(w1.opt_kde_x11.isEnabled())
+            self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
             w1.close()
 
         # 1b. Debian Forky (both Plasma Login Manager and SDDM available)

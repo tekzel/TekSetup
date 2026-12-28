@@ -11,7 +11,11 @@ from teksetup import __app_name__, __version__
 from teksetup.catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, get_preset_tasks
 from teksetup.runner import CommandRunner, summarize_error
 from teksetup.system_info import detect_system
-from teksetup.tasks.desktop import load_theme_catalog
+from teksetup.tasks.desktop import (
+    clear_pending_plasma_theme,
+    load_pending_plasma_theme,
+    load_theme_catalog,
+)
 from teksetup.updater import apply_self_update, check_for_update
 
 
@@ -66,12 +70,25 @@ def _run_cli(args: argparse.Namespace) -> int:
             print(f"  - {theme['id']:<18} {theme['name']}")
         return 0
 
-    if args.tasks:
+    if args.apply_pending_theme:
+        pending = load_pending_plasma_theme()
+        if not pending:
+            clear_pending_plasma_theme()
+            print("No staged KDE Plasma 6 theme found.")
+            return 0
+        task_ids = ["apply_plasma_theme"]
+        options_override = {
+            "selected_theme_id": pending.get("theme_id") or "custom",
+            "theme_archive_path": pending.get("archive_path") or "",
+            "wait_for_plasmashell": True,
+        }
+    elif args.tasks:
         task_ids = [tid.strip() for tid in args.tasks.split(",") if tid.strip()]
         unknown = [tid for tid in task_ids if tid not in TASK_BY_ID]
         if unknown:
             print(f"Error: unknown task ID(s): {', '.join(unknown)}", file=sys.stderr)
             return 2
+        options_override = {}
     else:
         raw_ids = get_preset_tasks(args.preset or "auto", sysinfo)
         task_ids = []
@@ -86,6 +103,7 @@ def _run_cli(args: argparse.Namespace) -> int:
         if not task_ids:
             print("All tasks in this preset are already accomplished! (Use --force to re-run them.)")
             return 0
+        options_override = {}
 
     needs_sudo = any(TASK_BY_ID[tid].needs_sudo for tid in task_ids)
     if needs_sudo and not args.dry_run and not CommandRunner.has_cached_sudo():
@@ -103,6 +121,7 @@ def _run_cli(args: argparse.Namespace) -> int:
         "selected_theme_id": "custom" if args.theme_archive else (args.theme or ""),
         "theme_archive_path": args.theme_archive or "",
         "dotfiles_source": args.dotfiles or "",
+        **options_override,
     }
 
     runner = CommandRunner(log_cb=print, dry_run=args.dry_run)
@@ -184,6 +203,11 @@ def main() -> int:
     parser.add_argument("--theme-archive", help="Path to a custom PlasmaDesign portable .tar.gz theme archive")
     parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
     parser.add_argument(
+        "--apply-pending-theme",
+        action="store_true",
+        help="Apply a KDE Plasma 6 theme staged for first Plasma login",
+    )
+    parser.add_argument(
         "--no-update-check",
         action="store_true",
         help="Skip checking GitHub for a newer TekSetup version on startup",
@@ -196,7 +220,10 @@ def main() -> int:
 
     from teksetup.gui import launch_gui
 
-    return launch_gui(skip_update_check=args.no_update_check)
+    return launch_gui(
+        skip_update_check=args.no_update_check,
+        apply_pending_theme=args.apply_pending_theme,
+    )
 
 
 if __name__ == "__main__":

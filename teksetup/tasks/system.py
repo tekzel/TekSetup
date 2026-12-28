@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from typing import Any
 
@@ -119,6 +120,18 @@ def task_install_essentials_codecs(
         runner.run(["apt-get", "install", "-y", *codec_pkgs], sudo=True, check=False)
 
 
+def _detect_ubuntu_drivers_install_cmd(runner: CommandRunner) -> str:
+    """Return 'install' (Ubuntu 24.04/26.04/Mint 27) or legacy 'autoinstall' fallback."""
+    if runner.dry_run:
+        return "install"
+    _, out = runner.capture(["ubuntu-drivers", "--help"])
+    if re.search(r"^\s+install\b", out, re.MULTILINE):
+        return "install"
+    if re.search(r"^\s+autoinstall\b", out, re.MULTILINE):
+        return "autoinstall"
+    return "install"
+
+
 def task_check_drivers(
     runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
 ) -> None:
@@ -137,11 +150,12 @@ def task_check_drivers(
     runner.run(["ubuntu-drivers", "devices"], check=False)
 
     if auto_install:
-        runner.log("Installing recommended hardware drivers (ubuntu-drivers autoinstall)...")
-        runner.run(["ubuntu-drivers", "autoinstall"], sudo=True)
+        install_cmd = _detect_ubuntu_drivers_install_cmd(runner)
+        runner.log(f"Installing recommended hardware drivers (ubuntu-drivers {install_cmd})...")
+        runner.run(["ubuntu-drivers", install_cmd], sudo=True)
         runner.log("Driver installation finished. A reboot is recommended once setup completes.")
     else:
         runner.log(
             "Tip: Enable 'Auto-install recommended drivers' in Options (or run "
-            "'sudo ubuntu-drivers autoinstall') to install any listed drivers."
+            "'sudo ubuntu-drivers install') to install any listed drivers."
         )

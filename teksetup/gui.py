@@ -16,7 +16,11 @@ from .catalog import CATEGORIES, PRESETS, TASK_BY_ID, TASKS, SetupTask, get_pres
 from .qt_compat import QT_BINDING, QThread, Qt, QtCore, QtGui, QtWidgets, Signal
 from .runner import CancelledError, CommandRunner, summarize_error
 from .system_info import SystemInfo, detect_system
-from .tasks.desktop import load_theme_catalog
+from .tasks.desktop import (
+    clear_pending_plasma_theme,
+    load_pending_plasma_theme,
+    load_theme_catalog,
+)
 from .updater import REPO_ROOT, UpdateInfo, apply_self_update, check_for_update
 
 # Cross-binding enum helpers (PySide6 & PyQt5)
@@ -163,7 +167,12 @@ class UpdateWorker(QThread):
 
 
 class TekSetupWindow(QtWidgets.QMainWindow):
-    def __init__(self, sysinfo: SystemInfo, skip_update_check: bool = False) -> None:
+    def __init__(
+        self,
+        sysinfo: SystemInfo,
+        skip_update_check: bool = False,
+        pending_theme: Optional[dict[str, str]] = None,
+    ) -> None:
         super().__init__()
         self.sysinfo = sysinfo
         self.worker: Optional[SetupWorker] = None
@@ -171,6 +180,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.update_checker: Optional[UpdateChecker] = None
         self.update_worker: Optional[UpdateWorker] = None
         self._pending_update: Optional[UpdateInfo] = None
+        self._pending_theme: Optional[dict[str, str]] = dict(pending_theme) if pending_theme else None
         self.checkboxes: dict[str, QtWidgets.QCheckBox] = {}
         self.status_labels: dict[str, QtWidgets.QLabel] = {}
         self._last_statuses: dict[str, tuple[bool, str]] = {}
@@ -179,6 +189,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self._kde_x11_unavailable_reason: str = ""
         self.kde_banner: Optional[QtWidgets.QFrame] = None
         self.btn_kde_toggle: Optional[QtWidgets.QPushButton] = None
+        self.kde_options_container: Optional[QtWidgets.QWidget] = None
         self.theme_picker_container: Optional[QtWidgets.QWidget] = None
 
         apt_info = self.sysinfo.plasma_apt
@@ -207,11 +218,17 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             self.setWindowIcon(QtGui.QIcon(icon_path))
 
         self._build_ui()
-        self._apply_preset("auto")
-        self._auto_deselect_on_status = True
+        if self._pending_theme:
+            self._prepare_pending_theme_selection(self._pending_theme)
+            self._auto_deselect_on_status = False
+        else:
+            self._apply_preset("auto")
+            self._auto_deselect_on_status = True
         self._refresh_statuses()
-        if not skip_update_check:
+        if not skip_update_check and not self._pending_theme:
             self._check_for_updates()
+        if self._pending_theme:
+            QtCore.QTimer.singleShot(400, self._run_pending_theme)
 
     def _build_ui(self) -> None:
         central = QtWidgets.QWidget()
@@ -375,68 +392,6 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.opt_auto_drivers.setChecked(False)
         opt_layout.addWidget(self.opt_auto_drivers)
 
-        # KDE Plasma 6 installation options (display manager & conditional X11 session)
-        kde_dm_row = QtWidgets.QHBoxLayout()
-        kde_dm_row.addWidget(QtWidgets.QLabel("KDE Login Manager:"))
-        self.opt_kde_dm = QtWidgets.QComboBox()
-        apt_info = self.sysinfo.plasma_apt
-        auto_dm_label = (
-            f"Auto ({apt_info.login_manager_label})"
-            if (apt_info is not None and apt_info.login_manager_label)
-            else "Auto (Plasma Login Manager if available, else SDDM)"
-        )
-        has_plasmalogin = bool(apt_info is not None and apt_info.plasmalogin_pkg)
-        has_sddm = True if apt_info is None else bool(apt_info.has_sddm)
-
-        dm_entries = [
-            (auto_dm_label, "auto", True),
-            (
-                "Plasma Login Manager"
-                if has_plasmalogin
-                else "Plasma Login Manager (not in this distro's APT repos)",
-                "plasmalogin",
-                has_plasmalogin,
-            ),
-            (
-                "SDDM" if has_sddm else "SDDM (not in this distro's APT repos)",
-                "sddm",
-                has_sddm,
-            ),
-            ("Keep existing display manager", "keep", True),
-        ]
-        dm_model = self.opt_kde_dm.model()
-        for label, value, enabled in dm_entries:
-            idx = self.opt_kde_dm.count()
-            self.opt_kde_dm.addItem(label, value)
-            if not enabled and hasattr(dm_model, "item"):
-                item = dm_model.item(idx)
-                if item is not None:
-                    item.setEnabled(False)
-        kde_dm_row.addWidget(self.opt_kde_dm, 1)
-        opt_layout.addLayout(kde_dm_row)
-
-        self.opt_kde_x11 = QtWidgets.QCheckBox(
-            "Include Plasma X11 session if available (Plasma 6.6–6.7; skipped on 6.8+)"
-        )
-        if self._kde_x11_unavailable_reason:
-            self.opt_kde_x11.setChecked(False)
-            self.opt_kde_x11.setEnabled(False)
-            self.opt_kde_x11.setToolTip(self._kde_x11_unavailable_reason)
-        else:
-            self.opt_kde_x11.setChecked(True)
-        opt_layout.addWidget(self.opt_kde_x11)
-
-        if self._kde_unavailable_reason:
-            self.opt_kde_dm.setEnabled(False)
-            self.opt_kde_dm.setToolTip(self._kde_unavailable_reason)
-            self.opt_kde_x11.setEnabled(False)
-            self.opt_kde_x11.setToolTip(self._kde_unavailable_reason)
-            kde_cb = self.checkboxes.get("install_kde_plasma")
-            if kde_cb is not None:
-                kde_cb.setChecked(False)
-                kde_cb.setEnabled(False)
-                kde_cb.setToolTip(self._kde_unavailable_reason)
-
         # Dotfiles repo/folder
         dot_row = QtWidgets.QHBoxLayout()
         dot_row.addWidget(QtWidgets.QLabel("Dotfiles URL / Folder:"))
@@ -577,9 +532,81 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         v.addLayout(top)
         v.addWidget(desc)
-        if task.id == "apply_plasma_theme":
+        if task.id == "install_kde_plasma":
+            v.addWidget(self._create_kde_install_options())
+            if self._kde_unavailable_reason:
+                cb.setChecked(False)
+                cb.setEnabled(False)
+                cb.setToolTip(self._kde_unavailable_reason)
+        elif task.id == "apply_plasma_theme":
             v.addWidget(self._create_plasma_theme_picker())
         return row
+
+    def _create_kde_install_options(self) -> QtWidgets.QWidget:
+        """Create the inline KDE Login Manager dropdown and X11 session checkbox."""
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(container)
+        layout.setContentsMargins(24, 4, 0, 2)
+        layout.setSpacing(6)
+
+        kde_dm_row = QtWidgets.QHBoxLayout()
+        kde_dm_row.addWidget(QtWidgets.QLabel("Login Manager:"))
+        self.opt_kde_dm = QtWidgets.QComboBox()
+        apt_info = self.sysinfo.plasma_apt
+        auto_dm_label = (
+            f"Auto ({apt_info.login_manager_label})"
+            if (apt_info is not None and apt_info.login_manager_label)
+            else "Auto (Plasma Login Manager if available, else SDDM)"
+        )
+        has_plasmalogin = bool(apt_info is not None and apt_info.plasmalogin_pkg)
+        has_sddm = True if apt_info is None else bool(apt_info.has_sddm)
+
+        dm_entries = [
+            (auto_dm_label, "auto", True),
+            (
+                "Plasma Login Manager"
+                if has_plasmalogin
+                else "Plasma Login Manager (not in this distro's APT repos)",
+                "plasmalogin",
+                has_plasmalogin,
+            ),
+            (
+                "SDDM" if has_sddm else "SDDM (not in this distro's APT repos)",
+                "sddm",
+                has_sddm,
+            ),
+            ("Keep existing display manager", "keep", True),
+        ]
+        dm_model = self.opt_kde_dm.model()
+        for label, value, enabled in dm_entries:
+            idx = self.opt_kde_dm.count()
+            self.opt_kde_dm.addItem(label, value)
+            if not enabled and hasattr(dm_model, "item"):
+                item = dm_model.item(idx)
+                if item is not None:
+                    item.setEnabled(False)
+        kde_dm_row.addWidget(self.opt_kde_dm, 1)
+        layout.addLayout(kde_dm_row)
+
+        self.opt_kde_x11 = QtWidgets.QCheckBox(
+            "Include Plasma X11 session if available (Plasma 6.6–6.7; skipped on 6.8+)"
+        )
+        if self._kde_x11_unavailable_reason:
+            self.opt_kde_x11.setChecked(False)
+            self.opt_kde_x11.setEnabled(False)
+            self.opt_kde_x11.setToolTip(self._kde_x11_unavailable_reason)
+        else:
+            self.opt_kde_x11.setChecked(True)
+        layout.addWidget(self.opt_kde_x11)
+
+        if self._kde_unavailable_reason:
+            self.opt_kde_dm.setEnabled(False)
+            self.opt_kde_dm.setToolTip(self._kde_unavailable_reason)
+            self.opt_kde_x11.setEnabled(False)
+            self.opt_kde_x11.setToolTip(self._kde_unavailable_reason)
+
+        self.kde_options_container = container
+        return container
 
     def _create_plasma_theme_picker(self) -> QtWidgets.QWidget:
         """Create the Plasma 6 theme dropdown and conditional custom archive picker."""
@@ -679,6 +706,16 @@ class TekSetupWindow(QtWidgets.QMainWindow):
     def _selected_task_ids(self) -> list[str]:
         return [t.id for t in TASKS if self.checkboxes[t.id].isChecked()]
 
+    def _sync_kde_install_options(self) -> None:
+        if not hasattr(self, "opt_kde_dm") or not hasattr(self, "opt_kde_x11"):
+            return
+        kde_cb = self.checkboxes.get("install_kde_plasma")
+        running = self.worker is not None or self.update_worker is not None
+        kde_checked = bool(kde_cb is not None and kde_cb.isChecked())
+        dm_enabled = kde_checked and not running and not bool(self._kde_unavailable_reason)
+        self.opt_kde_dm.setEnabled(dm_enabled)
+        self.opt_kde_x11.setEnabled(dm_enabled and not bool(self._kde_x11_unavailable_reason))
+
     def _sync_plasma_theme_picker(self) -> None:
         if self.theme_picker_container is None:
             return
@@ -689,6 +726,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
     def _update_run_button_label(self) -> None:
         self._sync_konsole_with_kde()
+        self._sync_kde_install_options()
         self._sync_plasma_theme_picker()
         count = len(self._selected_task_ids())
         prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
@@ -887,16 +925,86 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.preset_combo.setEnabled(not running)
         self.chk_dry_run.setEnabled(not running)
         self.btn_refresh.setEnabled(not running)
-        kde_opts_enabled = not running and not bool(self._kde_unavailable_reason)
-        self.opt_kde_dm.setEnabled(kde_opts_enabled)
-        self.opt_kde_x11.setEnabled(kde_opts_enabled and not bool(self._kde_x11_unavailable_reason))
         for tid, cb in self.checkboxes.items():
             disabled = self._is_task_unavailable(tid) or (
                 tid == "install_konsole" and self._is_konsole_covered_by_kde()
             )
             cb.setEnabled(not running and not disabled)
+        self._sync_kde_install_options()
         self._sync_plasma_theme_picker()
         self._sync_kde_banner_toggle()
+
+    def _prepare_pending_theme_selection(self, pending: dict[str, str]) -> None:
+        """Select only apply_plasma_theme and pre-fill the staged theme in the picker."""
+        for tid, cb in self.checkboxes.items():
+            cb.blockSignals(True)
+            cb.setChecked(tid == "apply_plasma_theme")
+            cb.blockSignals(False)
+
+        theme_id = pending.get("theme_id", "")
+        archive_path = pending.get("archive_path", "")
+        idx = self.opt_theme_combo.findData(theme_id) if theme_id and theme_id != "custom" else -1
+        if idx >= 0:
+            self.opt_theme_combo.setCurrentIndex(idx)
+        elif archive_path:
+            custom_idx = self.opt_theme_combo.findData("custom")
+            if custom_idx >= 0:
+                self.opt_theme_combo.setCurrentIndex(custom_idx)
+            self.opt_theme_archive.setText(archive_path)
+
+        self._update_run_button_label()
+
+    def _run_pending_theme(self) -> None:
+        """Prompt and apply a KDE Plasma 6 theme staged before rebooting into Plasma."""
+        pending = self._pending_theme
+        self._pending_theme = None
+        if not pending:
+            return
+
+        theme_name = pending.get("theme_name") or pending.get("theme_id") or "selected theme"
+        reply = QtWidgets.QMessageBox.question(
+            self,
+            "Finish Applying KDE Plasma 6 Theme",
+            f"TekSetup staged the '{theme_name}' theme before you rebooted into KDE Plasma.\n\n"
+            f"Apply '{theme_name}' now?\n"
+            "(Your password may be requested to also theme SDDM / Plasma Login Manager.)",
+            _MSG_YES | _MSG_NO,
+            _MSG_YES,
+        )
+        if reply != _MSG_YES:
+            clear_pending_plasma_theme()
+            self._append_log(
+                f"Dismissed staged theme '{theme_name}' and cleared one-shot autostart entry."
+            )
+            self._refresh_statuses()
+            return
+
+        # Authenticate sudo if possible so login screen theming (SDDM/PlasmaLogin) succeeds cleanly
+        self._ensure_sudo_auth()
+
+        opts = self._collect_options()
+        opts["wait_for_plasmashell"] = True
+        if pending.get("archive_path") and os.path.isfile(pending["archive_path"]):
+            opts["selected_theme_id"] = "custom"
+            opts["theme_archive_path"] = pending["archive_path"]
+
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.current_task_lbl.setText(f"Applying {theme_name}…")
+        self._set_controls_running(True)
+
+        self.worker = SetupWorker(
+            task_ids=["apply_plasma_theme"],
+            sysinfo=self.sysinfo,
+            options=opts,
+            dry_run=False,
+            parent=self,
+        )
+        self.worker.log_line.connect(self._append_log)
+        self.worker.task_started.connect(self._on_task_started)
+        self.worker.task_finished.connect(self._on_task_finished)
+        self.worker.all_finished.connect(self._on_all_finished)
+        self.worker.start()
 
     def _on_run(self) -> None:
         task_ids = self._selected_task_ids()
@@ -1072,7 +1180,14 @@ def _ensure_wayland_desktop_icon() -> None:
         pass
 
 
-def launch_gui(skip_update_check: bool = False) -> int:
+def launch_gui(skip_update_check: bool = False, apply_pending_theme: bool = False) -> int:
+    pending_theme: Optional[dict[str, str]] = None
+    if apply_pending_theme:
+        pending_theme = load_pending_plasma_theme()
+        if pending_theme is None:
+            clear_pending_plasma_theme()
+            return 0
+
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
@@ -1089,6 +1204,10 @@ def launch_gui(skip_update_check: bool = False) -> int:
         app.setWindowIcon(QtGui.QIcon(icon_path))
 
     sysinfo = detect_system()
-    win = TekSetupWindow(sysinfo, skip_update_check=skip_update_check)
+    win = TekSetupWindow(
+        sysinfo,
+        skip_update_check=skip_update_check or apply_pending_theme,
+        pending_theme=pending_theme,
+    )
     win.show()
     return app.exec() if hasattr(app, "exec") else app.exec_()

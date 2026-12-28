@@ -80,6 +80,7 @@ class SetupTask:
 
 CATEGORIES = [
     "System Setup",
+    "KDE Plasma 6",
     "Applications",
     "Desktop & Customization",
 ]
@@ -125,16 +126,6 @@ TASKS: list[SetupTask] = [
         badge="APT",
     ),
     SetupTask(
-        id="install_kde_plasma",
-        name="Install Minimal KDE Plasma 6",
-        category="System Setup",
-        description="Installs minimal KDE Plasma 6.6+ (Wayland, optional X11, Plasma Login Manager/SDDM, Konsole/Dolphin/Kate) from distro APT repos without removing your current desktop.",
-        runner=task_install_kde_plasma,
-        needs_sudo=True,
-        check_fn=check_kde_plasma,
-        badge="Desktop • APT",
-    ),
-    SetupTask(
         id="check_drivers",
         name="Hardware Drivers Check",
         category="System Setup",
@@ -142,6 +133,39 @@ TASKS: list[SetupTask] = [
         runner=task_check_drivers,
         needs_sudo=True,
         badge="Hardware",
+    ),
+    # --- KDE Plasma 6 ---
+    SetupTask(
+        id="install_kde_plasma",
+        name="Install Minimal KDE Plasma 6",
+        category="KDE Plasma 6",
+        description="Installs minimal KDE Plasma 6.6+ (Wayland, optional X11, Plasma Login Manager/SDDM, Konsole/Dolphin/Kate) from distro APT repos without removing your current desktop.",
+        runner=task_install_kde_plasma,
+        needs_sudo=True,
+        check_fn=check_kde_plasma,
+        badge="Desktop • APT",
+    ),
+    SetupTask(
+        id="apply_plasma_theme",
+        name="Apply KDE Plasma 6 Theme",
+        category="KDE Plasma 6",
+        description="Downloads and applies the selected pre-packaged PlasmaDesign theme bundle (or stages it for your first KDE Plasma login when run from another desktop).",
+        runner=task_apply_plasma_theme,
+        needs_sudo=False,
+        kde_only=True,
+        check_fn=check_plasma_theme,
+        badge="KDE Plasma 6",
+    ),
+    SetupTask(
+        id="install_plasmadesign",
+        name="PlasmaDesign",
+        category="KDE Plasma 6",
+        description="Installs tekzel/PlasmaDesign from latest GitHub Release .deb (falls back to git).",
+        runner=task_install_plasmadesign,
+        needs_sudo=True,
+        kde_only=True,
+        check_fn=check_plasmadesign,
+        badge="KDE • .deb",
     ),
     # --- Applications ---
     SetupTask(
@@ -264,17 +288,6 @@ TASKS: list[SetupTask] = [
         check_fn=check_timeshift,
         badge="APT",
     ),
-    SetupTask(
-        id="install_plasmadesign",
-        name="PlasmaDesign",
-        category="Applications",
-        description="Installs tekzel/PlasmaDesign from latest GitHub Release .deb (falls back to git).",
-        runner=task_install_plasmadesign,
-        needs_sudo=True,
-        kde_only=True,
-        check_fn=check_plasmadesign,
-        badge="KDE • .deb",
-    ),
     # --- Desktop & Customization ---
     SetupTask(
         id="install_fish",
@@ -325,17 +338,6 @@ TASKS: list[SetupTask] = [
         needs_sudo=False,
         check_fn=check_shell_config,
         badge="Shell",
-    ),
-    SetupTask(
-        id="apply_plasma_theme",
-        name="Apply KDE Plasma 6 Theme",
-        category="Desktop & Customization",
-        description="Downloads and applies the selected pre-packaged PlasmaDesign theme bundle (wallpaper, panel icon, colors, GTK/Floorp).",
-        runner=task_apply_plasma_theme,
-        needs_sudo=False,
-        kde_only=True,
-        check_fn=check_plasma_theme,
-        badge="KDE Plasma 6",
     ),
     SetupTask(
         id="apply_dotfiles",

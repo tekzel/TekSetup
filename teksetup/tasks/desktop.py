@@ -9,10 +9,11 @@ import os
 import shutil
 import tarfile
 import tempfile
-from typing import Any
+import time
+from typing import Any, Optional
 
 from ..runner import CommandRunner
-from ..system_info import SystemInfo
+from ..system_info import SystemInfo, find_plasma_session_files
 from .apps import _download_file
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -20,6 +21,10 @@ THEMES_DIR = os.path.join(REPO_ROOT, "themes")
 THEMES_CATALOG_PATH = os.path.join(THEMES_DIR, "catalog.json")
 BUNDLED_CONFIGS_DIR = os.path.join(REPO_ROOT, "configs")
 THEME_CACHE_DIR = os.path.expanduser("~/.cache/teksetup/themes")
+PENDING_THEME_STATE_PATH = os.path.expanduser("~/.cache/teksetup/pending_theme.json")
+PENDING_THEME_AUTOSTART_PATH = os.path.expanduser(
+    "~/.config/autostart/org.tekzel.teksetup-pending-theme.desktop"
+)
 
 BASHRC_PATH = os.path.expanduser("~/.bashrc")
 FISH_CONFIG_PATH = os.path.expanduser("~/.config/fish/config.fish")
@@ -163,10 +168,19 @@ def check_bundled_configs(sysinfo: SystemInfo) -> tuple[bool, str]:
     return False, f"Not installed ({total} files)"
 
 
-def check_plasma_theme(sysinfo: SystemInfo) -> tuple[bool, str]:
-    if not sysinfo.is_kde:
-        return False, "KDE Plasma 6 only"
+def check_plasma_theme(
+    sysinfo: SystemInfo,
+    *,
+    state_path: str = PENDING_THEME_STATE_PATH,
+) -> tuple[bool, str]:
+    pending = load_pending_plasma_theme(state_path=state_path)
+    if pending:
+        return False, f"Staged ({pending.get('theme_name') or pending.get('theme_id')})"
     themes = load_theme_catalog()
+    if not sysinfo.is_kde:
+        if sysinfo.plasma_apt is not None and sysinfo.plasma_apt.supported:
+            return False, f"{len(themes)} themes (stages for Plasma login)" if themes else "Stages for Plasma login"
+        return False, "KDE Plasma 6 only"
     return False, f"{len(themes)} themes available" if themes else "Ready"
 
 
@@ -326,23 +340,124 @@ def _install_theme_archive(archive_path: str, runner: CommandRunner) -> None:
         runner.run(["bash", install_sh], cwd=os.path.dirname(install_sh))
 
 
-def task_apply_plasma_theme(
-    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+def load_pending_plasma_theme(
+    *, state_path: str = PENDING_THEME_STATE_PATH
+) -> Optional[dict[str, str]]:
+    """Load staged Plasma theme metadata if one was queued for first KDE Plasma login."""
+    if not os.path.isfile(state_path):
+        return None
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return None
+        theme_id = str(data.get("theme_id", "")).strip()
+        theme_name = str(data.get("theme_name", "")).strip()
+        archive_path = str(data.get("archive_path", "")).strip()
+        if not (theme_id or archive_path):
+            return None
+        return {
+            "theme_id": theme_id,
+            "theme_name": theme_name or theme_id or os.path.basename(archive_path),
+            "archive_path": archive_path,
+        }
+    except Exception:
+        return None
+
+
+def clear_pending_plasma_theme(
+    *,
+    state_path: str = PENDING_THEME_STATE_PATH,
+    autostart_path: str = PENDING_THEME_AUTOSTART_PATH,
 ) -> None:
-    if not sysinfo.is_running_kde and not runner.dry_run:
-        if sysinfo.has_plasma6:
-            runner.log(
-                "Skipping KDE Plasma 6 theme: KDE Plasma 6 is installed, but you are not "
-                f"currently in a live Plasma session (detected: {sysinfo.desktop_env}). "
-                "Reboot or log out and choose the Plasma session first, then re-run Apply KDE Plasma 6 Theme."
-            )
-        else:
-            runner.log(
-                "Skipping KDE Plasma 6 theme: current desktop is not a live KDE Plasma 6 session. "
-                "If you just installed KDE Plasma 6, reboot and log into the Plasma session first."
-            )
+    """Remove any staged Plasma theme state and one-shot KDE autostart entry."""
+    for path in (state_path, autostart_path):
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def stage_pending_plasma_theme(
+    theme_id: str,
+    theme_name: str,
+    archive_path: str,
+    runner: CommandRunner,
+    *,
+    state_path: str = PENDING_THEME_STATE_PATH,
+    autostart_path: str = PENDING_THEME_AUTOSTART_PATH,
+) -> None:
+    """Stage a pre-downloaded Plasma 6 theme to auto-apply via KDE-only XDG autostart."""
+    if runner.dry_run:
+        runner.log(
+            f"[DRY RUN] Stage theme '{theme_name}' ({archive_path}) in {state_path} "
+            f"and create KDE-only autostart {autostart_path}"
+        )
         return
 
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    payload = {
+        "theme_id": theme_id,
+        "theme_name": theme_name,
+        "archive_path": archive_path,
+    }
+    with open(state_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+
+    os.makedirs(os.path.dirname(autostart_path), exist_ok=True)
+    main_py = os.path.join(REPO_ROOT, "main.py")
+    desktop_body = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=TekSetup — Apply Staged KDE Plasma Theme\n"
+        "Comment=Applies the KDE Plasma 6 theme staged by TekSetup on first Plasma login\n"
+        "OnlyShowIn=KDE;\n"
+        f'Exec=python3 "{main_py}" --apply-pending-theme\n'
+        f"Path={REPO_ROOT}\n"
+        "Icon=org.tekzel.teksetup\n"
+        "Terminal=false\n"
+        "X-KDE-Autostart-Phase=2\n"
+    )
+    with open(autostart_path, "w", encoding="utf-8") as fh:
+        fh.write(desktop_body)
+    os.chmod(autostart_path, 0o644)
+
+
+def wait_for_plasmashell(runner: CommandRunner, timeout: float = 20.0) -> bool:
+    """Wait briefly after first KDE login until org.kde.plasmashell is responsive on D-Bus."""
+    if runner.dry_run:
+        return True
+
+    probe_cmd: Optional[list[str]] = None
+    if shutil.which("qdbus6"):
+        probe_cmd = ["qdbus6", "org.kde.plasmashell", "/PlasmaShell"]
+    elif shutil.which("qdbus"):
+        probe_cmd = ["qdbus", "org.kde.plasmashell", "/PlasmaShell"]
+    elif shutil.which("busctl"):
+        probe_cmd = ["busctl", "--user", "status", "org.kde.plasmashell"]
+
+    if probe_cmd is None:
+        return True
+
+    deadline = time.monotonic() + timeout
+    announced = False
+    while time.monotonic() < deadline:
+        runner.check_cancelled()
+        rc, _ = runner.capture(probe_cmd, timeout=3)
+        if rc == 0:
+            return True
+        if not announced:
+            runner.log("Waiting for KDE Plasma desktop shell (plasmashell) to finish starting...")
+            announced = True
+        time.sleep(1.0)
+    return False
+
+
+def _resolve_and_prepare_theme_archive(
+    runner: CommandRunner, options: dict[str, Any]
+) -> tuple[str, str, str]:
+    """Resolve theme selection, download & verify SHA-256 if needed, and return (id, name, path)."""
     selected_id = (options.get("selected_theme_id") or "").strip()
     custom_archive = (options.get("theme_archive_path") or "").strip()
 
@@ -350,8 +465,10 @@ def task_apply_plasma_theme(
     if selected_id == "custom" or (not selected_id and custom_archive):
         if not custom_archive:
             raise RuntimeError("Custom theme selected, but no .tar.gz file path was provided.")
-        _install_theme_archive(os.path.expanduser(custom_archive), runner)
-        return
+        expanded = os.path.expanduser(custom_archive)
+        if not runner.dry_run and not os.path.isfile(expanded):
+            raise RuntimeError(f"Theme archive not found: {expanded}")
+        return "custom", os.path.basename(expanded), expanded
 
     # 2. Catalog / local themes lookup
     catalog = load_theme_catalog()
@@ -365,12 +482,12 @@ def task_apply_plasma_theme(
                 entry = item
                 break
         if entry is None:
-            # Maybe user passed a file path via --theme
             expanded = os.path.expanduser(selected_id)
             if os.path.isfile(expanded):
-                _install_theme_archive(expanded, runner)
-                return
-            raise RuntimeError(f"Unknown theme '{selected_id}'. Available: {', '.join(i['id'] for i in catalog)}")
+                return "custom", os.path.basename(expanded), expanded
+            raise RuntimeError(
+                f"Unknown theme '{selected_id}'. Available: {', '.join(i['id'] for i in catalog)}"
+            )
     else:
         entry = catalog[0]
 
@@ -381,8 +498,7 @@ def task_apply_plasma_theme(
         os.path.join(THEMES_DIR, entry["filename"]) if entry.get("filename") else ""
     )
     if local_candidate and os.path.isfile(local_candidate):
-        _install_theme_archive(local_candidate, runner)
-        return
+        return entry["id"], entry["name"], local_candidate
 
     # Otherwise download on demand from GitHub Release with SHA-256 verification & local cache
     url = entry.get("url", "")
@@ -394,8 +510,8 @@ def task_apply_plasma_theme(
     expected_sha = entry.get("sha256", "")
 
     if runner.dry_run:
-        runner.log(f"[DRY RUN] Download {url} -> {cached_path}, verify SHA-256, extract & run install.sh")
-        return
+        runner.log(f"[DRY RUN] Download {url} -> {cached_path} and verify SHA-256")
+        return entry["id"], entry["name"], cached_path
 
     need_download = True
     if os.path.isfile(cached_path):
@@ -416,7 +532,42 @@ def task_apply_plasma_theme(
                 )
             runner.log("SHA-256 verified OK.")
 
-    _install_theme_archive(cached_path, runner)
+    return entry["id"], entry["name"], cached_path
+
+
+def task_apply_plasma_theme(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    if not sysinfo.is_running_kde and not runner.dry_run:
+        # Check dynamically if Plasma 6 exists on disk (e.g. just installed earlier in this run)
+        plasma_on_disk = sysinfo.has_plasma6 or bool(find_plasma_session_files())
+        if not plasma_on_disk:
+            runner.log(
+                "Skipping KDE Plasma 6 theme: KDE Plasma 6 is not installed on this system."
+            )
+            return
+
+        theme_id, theme_name, archive_path = _resolve_and_prepare_theme_archive(runner, options)
+        stage_pending_plasma_theme(theme_id, theme_name, archive_path, runner)
+        runner.log(
+            f"Staged KDE Plasma 6 theme '{theme_name}' for automatic setup on your first "
+            f"KDE Plasma login ({PENDING_THEME_AUTOSTART_PATH}). "
+            "Reboot and select the Plasma session — TekSetup will launch automatically to finish applying it."
+        )
+        return
+
+    theme_id, theme_name, archive_path = _resolve_and_prepare_theme_archive(runner, options)
+
+    if runner.dry_run and not sysinfo.is_running_kde:
+        stage_pending_plasma_theme(theme_id, theme_name, archive_path, runner)
+        return
+
+    if options.get("wait_for_plasmashell"):
+        wait_for_plasmashell(runner)
+
+    _install_theme_archive(archive_path, runner)
+    if not runner.dry_run:
+        clear_pending_plasma_theme()
 
 
 # ---------------------------------------------------------------------------
