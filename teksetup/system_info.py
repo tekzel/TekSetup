@@ -12,6 +12,11 @@ from typing import Callable, Optional
 
 MIN_PLASMA_VERSION: tuple[int, int, int] = (6, 6, 0)
 
+PLASMA_SESSION_DIRS: tuple[str, ...] = (
+    "/usr/share/wayland-sessions",
+    "/usr/share/xsessions",
+)
+
 PLASMA_PROBE_PACKAGES: list[str] = [
     "plasma-desktop",
     "plasma-login-manager",
@@ -291,8 +296,33 @@ def _parse_os_release(path: str = "/etc/os-release") -> dict[str, str]:
     return data
 
 
+def find_plasma_session_files(
+    session_dirs: tuple[str, ...] = PLASMA_SESSION_DIRS,
+) -> list[str]:
+    """Return installed Plasma desktop session .desktop files visible to display managers."""
+    found: list[str] = []
+    for session_dir in session_dirs:
+        if not os.path.isdir(session_dir):
+            continue
+        try:
+            entries = sorted(os.listdir(session_dir))
+        except OSError:
+            continue
+        for fname in entries:
+            lower = fname.lower()
+            if (
+                lower.startswith("plasma")
+                and lower.endswith(".desktop")
+                and not lower.startswith("plasma-mobile")
+            ):
+                found.append(os.path.join(session_dir, fname))
+    return found
+
+
 def _detect_plasma6() -> tuple[bool, str]:
-    """Detect whether KDE Plasma 6 is installed on disk and return (has_plasma6, version_str)."""
+    """Detect whether KDE Plasma 6 desktop + a login session file are installed on disk."""
+    detected_version = ""
+
     if shutil.which("plasmashell"):
         try:
             out = subprocess.check_output(
@@ -300,13 +330,12 @@ def _detect_plasma6() -> tuple[bool, str]:
             ).strip()
             parts = out.split()
             ver = parse_apt_version(parts[-1] if parts else "")
-            if ver is not None:
-                ver_str = f"{ver[0]}.{ver[1]}.{ver[2]}"
-                return (ver[0] >= 6, ver_str)
+            if ver is not None and ver[0] >= 6:
+                detected_version = f"{ver[0]}.{ver[1]}.{ver[2]}"
         except Exception:
             pass
 
-    if shutil.which("dpkg-query"):
+    if not detected_version and shutil.which("dpkg-query"):
         try:
             res = subprocess.run(
                 ["dpkg-query", "-W", "-f=${Status}\t${Version}", "plasma-desktop"],
@@ -319,25 +348,18 @@ def _detect_plasma6() -> tuple[bool, str]:
                 status, raw_ver = res.stdout.strip().split("\t", 1)
                 if "install ok installed" in status:
                     ver = parse_apt_version(raw_ver)
-                    if ver is not None:
-                        ver_str = f"{ver[0]}.{ver[1]}.{ver[2]}"
-                        return (ver[0] >= 6, ver_str)
+                    if ver is not None and ver[0] >= 6:
+                        detected_version = f"{ver[0]}.{ver[1]}.{ver[2]}"
         except Exception:
             pass
 
-    for tool in ("kwriteconfig6", "plasma-apply-colorscheme"):
-        if shutil.which(tool):
-            if tool == "kwriteconfig6":
-                return True, "6"
-            try:
-                out = subprocess.check_output(
-                    [tool, "--version"], stderr=subprocess.DEVNULL, text=True, timeout=3
-                )
-                if " 6." in out:
-                    return True, "6"
-            except Exception:
-                pass
-    return False, ""
+    if not detected_version:
+        return False, ""
+
+    if not find_plasma_session_files():
+        return False, ""
+
+    return True, detected_version
 
 
 def detect_system() -> SystemInfo:

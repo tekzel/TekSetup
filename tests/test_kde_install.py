@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from unittest import mock
 
-from teksetup.catalog import TASK_BY_ID, get_preset_tasks
+from teksetup.catalog import PRESETS, TASK_BY_ID, TASKS, get_preset_tasks
 from teksetup.runner import CommandRunner
 from teksetup.system_info import (
     PlasmaAptInfo,
     SystemInfo,
+    _detect_plasma6,
     apt_cache_candidates,
+    find_plasma_session_files,
     parse_apt_policy_output,
     parse_apt_version,
     probe_plasma_apt_availability,
@@ -101,12 +104,52 @@ plasmalogin:
             res = apt_cache_candidates(["plasma-desktop", "sddm"])
         self.assertEqual(res, {"plasma-desktop": None, "sddm": None})
 
+    def test_detect_plasma6_ignores_kwriteconfig6_and_requires_session_file(self) -> None:
+        # kwriteconfig6 alone (pulled in by Konsole on Mint XFCE) must NOT report Plasma 6
+        with mock.patch(
+            "teksetup.system_info.shutil.which",
+            side_effect=lambda cmd: "/usr/bin/kwriteconfig6" if cmd == "kwriteconfig6" else None,
+        ):
+            self.assertEqual(_detect_plasma6(), (False, ""))
+
+        # plasmashell 6.6.4 without any session .desktop file -> still False
+        with (
+            mock.patch(
+                "teksetup.system_info.shutil.which",
+                side_effect=lambda cmd: "/usr/bin/plasmashell" if cmd == "plasmashell" else None,
+            ),
+            mock.patch("teksetup.system_info.subprocess.check_output", return_value="plasmashell 6.6.4\n"),
+            mock.patch("teksetup.system_info.find_plasma_session_files", return_value=[]),
+        ):
+            self.assertEqual(_detect_plasma6(), (False, ""))
+
+        # plasmashell 6.6.4 + plasma.desktop session file -> True
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = os.path.join(tmp, "wayland-sessions")
+            os.makedirs(ws)
+            desktop_path = os.path.join(ws, "plasma.desktop")
+            with open(desktop_path, "w") as fh:
+                fh.write("[Desktop Entry]\nName=Plasma (Wayland)\n")
+            found = find_plasma_session_files((ws,))
+            self.assertEqual(found, [desktop_path])
+
+            with (
+                mock.patch(
+                    "teksetup.system_info.shutil.which",
+                    side_effect=lambda cmd: "/usr/bin/plasmashell" if cmd == "plasmashell" else None,
+                ),
+                mock.patch("teksetup.system_info.subprocess.check_output", return_value="plasmashell 6.6.4\n"),
+                mock.patch("teksetup.system_info.find_plasma_session_files", return_value=found),
+            ):
+                self.assertEqual(_detect_plasma6(), (True, "6.6.4"))
+
 
 class TestDistroProbingAndPackagePlans(unittest.TestCase):
     def test_ubuntu_2604_mint_27_plasma_66_sddm_with_x11(self) -> None:
         repo = {
             **_base_optional_pkgs(),
             "plasma-desktop": "4:6.6.4-0ubuntu1",
+            "plasma-workspace-wayland": "4:6.6.4-0ubuntu1",
             "sddm": "0.21.0-1ubuntu1",
             "sddm-theme-breeze": "4:6.6.4-0ubuntu1",
             "kde-config-sddm": "4:6.6.4-0ubuntu1",
@@ -138,6 +181,7 @@ class TestDistroProbingAndPackagePlans(unittest.TestCase):
         for expected in (
             "plasma-desktop",
             "plasma-workspace",
+            "plasma-workspace-wayland",
             "kwin-wayland",
             "xwayland",
             "plasma-session-x11",
@@ -363,6 +407,10 @@ class TestDisplayManagerSwitchingAndExecution(unittest.TestCase):
             mock.patch("teksetup.tasks.kde.apt_cache_candidates", side_effect=_mock_candidates(repo)),
             mock.patch("teksetup.tasks.kde._dpkg_installed", return_value=True),
             mock.patch("teksetup.tasks.kde.shutil.which", return_value="/usr/bin/debconf-set-selections"),
+            mock.patch(
+                "teksetup.tasks.kde.find_plasma_session_files",
+                return_value=["/usr/share/wayland-sessions/plasma.desktop"],
+            ),
         ):
             task_install_kde_plasma(
                 runner, sysinfo, {"kde_display_manager": "auto", "kde_include_x11": False}
@@ -375,10 +423,37 @@ class TestDisplayManagerSwitchingAndExecution(unittest.TestCase):
         self.assertIn(["systemctl", "disable", "lightdm.service"], cmds)
         self.assertIn(["systemctl", "enable", "--force", "sddm.service"], cmds)
         self.assertTrue(
+            any(isinstance(c, str) and "display-manager.service" in c and "sddm.service" in c for c in cmds)
+        )
+        self.assertTrue(
             any(isinstance(c, str) and "/usr/bin/sddm" in c and "default-display-manager" in c for c in cmds)
         )
         # Never purge/remove lightdm or cinnamon
         self.assertFalse(any("purge" in str(c) or "remove" in str(c) for c in cmds))
+        self.assertTrue(any("Verified Plasma login session(s)" in line for line in logs))
+
+    def test_install_raises_if_no_session_desktop_file_found_after_install(self) -> None:
+        sysinfo, repo = self._build_supported_sysinfo(has_plasmalogin=False)
+        logs: list[str] = []
+
+        class NoOpRunner(CommandRunner):
+            def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                return 0
+
+            def capture(self, cmd, timeout=10):
+                return 1, "disabled"
+
+        runner = NoOpRunner(log_cb=logs.append, dry_run=False)
+        with (
+            mock.patch("teksetup.tasks.kde.apt_cache_candidates", side_effect=_mock_candidates(repo)),
+            mock.patch("teksetup.tasks.kde._dpkg_installed", return_value=True),
+            mock.patch("teksetup.tasks.kde.find_plasma_session_files", return_value=[]),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                task_install_kde_plasma(
+                    runner, sysinfo, {"kde_display_manager": "keep", "kde_include_x11": False}
+                )
+            self.assertIn("no Plasma session .desktop file", str(ctx.exception))
 
 
 class TestCatalogPresetsAndThemeSafety(unittest.TestCase):
@@ -388,13 +463,23 @@ class TestCatalogPresetsAndThemeSafety(unittest.TestCase):
         self.assertEqual(task.category, "System Setup")
         self.assertTrue(task.needs_sudo)
 
+    def test_remove_firefox_precedes_update_system(self) -> None:
+        task_ids = [t.id for t in TASKS]
+        self.assertLess(task_ids.index("remove_firefox"), task_ids.index("update_system"))
+        self.assertEqual(TASK_BY_ID["remove_firefox"].category, "System Setup")
+        for preset_name in ("kde_neon", "linux_mint"):
+            ptasks = PRESETS[preset_name]["tasks"]
+            self.assertLess(ptasks.index("remove_firefox"), ptasks.index("update_system"))
+
     def test_preset_includes_kde_only_when_missing_and_supported(self) -> None:
         supported_mint = _make_sysinfo(
             has_plasma6=False,
             plasma_apt=PlasmaAptInfo(supported=True, candidate_version=(6, 6, 4), login_manager_label="SDDM"),
         )
+        mint_tasks = get_preset_tasks("linux_mint", supported_mint)
+        self.assertIn("install_kde_plasma", mint_tasks)
+        self.assertNotIn("install_konsole", mint_tasks)
         self.assertIn("install_kde_plasma", get_preset_tasks("auto", supported_mint))
-        self.assertIn("install_kde_plasma", get_preset_tasks("linux_mint", supported_mint))
         self.assertIn("install_kde_plasma", get_preset_tasks("minimal", supported_mint))
 
         unsupported_mint = _make_sysinfo(
@@ -405,8 +490,10 @@ class TestCatalogPresetsAndThemeSafety(unittest.TestCase):
                 reason="Repo has Plasma 5.27; requires 6.6+",
             ),
         )
+        unsupported_tasks = get_preset_tasks("linux_mint", unsupported_mint)
+        self.assertNotIn("install_kde_plasma", unsupported_tasks)
+        self.assertIn("install_konsole", unsupported_tasks)
         self.assertNotIn("install_kde_plasma", get_preset_tasks("auto", unsupported_mint))
-        self.assertNotIn("install_kde_plasma", get_preset_tasks("linux_mint", unsupported_mint))
 
         existing_kde = _make_sysinfo(
             distro_id="neon",
@@ -471,6 +558,15 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             self.assertTrue(dm_model.item(2).isEnabled())
             self.assertTrue(dm_model.item(3).isEnabled())
             self.assertTrue(w1.opt_kde_x11.isEnabled())
+            # Standalone Konsole is automatically deselected and disabled while KDE install is checked
+            self.assertFalse(w1.checkboxes["install_konsole"].isChecked())
+            self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
+            w1._set_all_checked(True)
+            self.assertFalse(w1.checkboxes["install_konsole"].isChecked())
+            self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
+            # Unchecking KDE install re-enables standalone Konsole
+            w1.checkboxes["install_kde_plasma"].setChecked(False)
+            self.assertTrue(w1.checkboxes["install_konsole"].isEnabled())
             w1.close()
 
         # 1b. Debian Forky (both Plasma Login Manager and SDDM available)

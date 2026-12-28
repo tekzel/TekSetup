@@ -9,9 +9,11 @@ from typing import Any, Callable, Optional
 
 from ..runner import CommandRunner
 from ..system_info import (
+    MIN_PLASMA_VERSION,
     PlasmaAptInfo,
     SystemInfo,
     apt_cache_candidates,
+    find_plasma_session_files,
     parse_apt_version,
     probe_plasma_apt_availability,
 )
@@ -106,6 +108,7 @@ def check_kde_plasma(
     sysinfo: SystemInfo,
     *,
     installed_pkg_version_fn: Optional[Callable[[], Optional[tuple[int, int, int]]]] = None,
+    session_files_fn: Optional[Callable[[], list[str]]] = None,
 ) -> tuple[bool, str]:
     """Return installed / availability status for the minimal KDE Plasma 6.6+ task."""
     if sysinfo.has_plasma6:
@@ -114,7 +117,9 @@ def check_kde_plasma(
 
     pkg_ver = (installed_pkg_version_fn or _installed_plasma_desktop_version)()
     if pkg_ver is not None and pkg_ver[0] >= 6:
-        return True, f"Installed (Plasma {pkg_ver[0]}.{pkg_ver[1]})"
+        sessions = (session_files_fn or find_plasma_session_files)()
+        if sessions:
+            return True, f"Installed (Plasma {pkg_ver[0]}.{pkg_ver[1]})"
 
     if not (sysinfo.has_apt and sysinfo.is_debian_based):
         return False, "Unsupported (APT required)"
@@ -171,14 +176,26 @@ def resolve_kde_install_plan(
     probe = candidates_fn or apt_cache_candidates
     is_pkg_installed = dpkg_installed_fn or _dpkg_installed
 
-    optional_probe_list = [*INTEGRATION_PACKAGES, *UTILITY_PACKAGES, "xserver-xorg"]
+    optional_probe_list = [
+        "plasma-session-wayland",
+        "plasma-workspace-wayland",
+        *INTEGRATION_PACKAGES,
+        *UTILITY_PACKAGES,
+        "xserver-xorg",
+    ]
     optional_candidates = probe(optional_probe_list)
 
     packages: list[str] = []
     skipped_optional: list[str] = []
 
-    # 1. Core Wayland Plasma 6 shell
+    # 1. Core Wayland Plasma 6 shell (+ Wayland session package when provided separately)
     _add_unique(packages, CORE_WAYLAND_PACKAGES)
+    for wayland_session_pkg in ("plasma-session-wayland", "plasma-workspace-wayland"):
+        cand = optional_candidates.get(wayland_session_pkg)
+        cand_ver = parse_apt_version(cand)
+        if cand_ver is not None and cand_ver >= MIN_PLASMA_VERSION:
+            _add_unique(packages, [wayland_session_pkg])
+            break
 
     # 2. Conditional X11 session (Plasma 6.6-6.7; absent on 6.8+)
     include_x11_applied = False
@@ -262,6 +279,16 @@ def resolve_kde_install_plan(
     )
 
 
+def _preseed_sddm_debconf(runner: CommandRunner) -> None:
+    if runner.dry_run or shutil.which("debconf-set-selections"):
+        runner.run(
+            "printf 'sddm shared/default-x-display-manager select sddm\\n' | debconf-set-selections",
+            sudo=True,
+            shell=True,
+            check=False,
+        )
+
+
 def _switch_display_manager(runner: CommandRunner, plan: KDEInstallPlan) -> None:
     """Switch active display manager non-interactively without removing existing DMs/DEs."""
     if not plan.target_dm_unit:
@@ -271,13 +298,7 @@ def _switch_display_manager(runner: CommandRunner, plan: KDEInstallPlan) -> None
     runner.log(f"Configuring display manager: {plan.target_dm_label} ({plan.target_dm_unit})...")
 
     if plan.target_dm_name == "sddm":
-        if runner.dry_run or shutil.which("debconf-set-selections"):
-            runner.run(
-                "printf 'sddm shared/default-x-display-manager select sddm\\n' | debconf-set-selections",
-                sudo=True,
-                shell=True,
-                check=False,
-            )
+        _preseed_sddm_debconf(runner)
 
     for unit in CONFLICTING_DM_UNITS:
         if unit == plan.target_dm_unit:
@@ -287,7 +308,21 @@ def _switch_display_manager(runner: CommandRunner, plan: KDEInstallPlan) -> None
             runner.log(f"Disabling conflicting display manager unit: {unit}")
             runner.run(["systemctl", "disable", unit], sudo=True, check=False)
 
-    runner.run(["systemctl", "enable", "--force", plan.target_dm_unit], sudo=True)
+    runner.run(["systemctl", "enable", "--force", plan.target_dm_unit], sudo=True, check=False)
+
+    # Ensure display-manager.service symlink points to the target unit even if the distro's
+    # service file (e.g. Ubuntu/Debian sddm.service) omits an [Install] Alias section.
+    unit = plan.target_dm_unit
+    runner.run(
+        f"if [ -f /usr/lib/systemd/system/{unit} ]; then "
+        f"ln -sfn /usr/lib/systemd/system/{unit} /etc/systemd/system/display-manager.service; "
+        f"elif [ -f /lib/systemd/system/{unit} ]; then "
+        f"ln -sfn /lib/systemd/system/{unit} /etc/systemd/system/display-manager.service; "
+        "fi && systemctl daemon-reload || true",
+        sudo=True,
+        shell=True,
+        check=False,
+    )
 
     dm_bin = DM_BINARY_PATHS.get(plan.target_dm_unit)
     if dm_bin:
@@ -302,14 +337,17 @@ def task_install_kde_plasma(
     runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
 ) -> None:
     """Install a minimal KDE Plasma 6.6+ desktop from distro APT repositories."""
-    if sysinfo.has_plasma6 and not runner.dry_run:
+    if sysinfo.has_plasma6:
         ver_label = _format_major_minor(sysinfo.installed_plasma_version)
-        runner.log(f"KDE Plasma {ver_label} is already installed — skipping.")
-        return
-
-    if sysinfo.has_plasma6 and runner.dry_run:
-        ver_label = _format_major_minor(sysinfo.installed_plasma_version)
-        runner.log(f"Note: KDE Plasma {ver_label} is already installed; previewing minimal install plan:")
+        if runner.dry_run:
+            runner.log(
+                f"Note: KDE Plasma {ver_label} is already installed; previewing minimal install plan:"
+            )
+        else:
+            runner.log(
+                f"Note: KDE Plasma {ver_label} is already detected; ensuring minimal packages "
+                "and display manager configuration..."
+            )
 
     plan = resolve_kde_install_plan(sysinfo, options)
 
@@ -324,6 +362,9 @@ def task_install_kde_plasma(
             f"Skipped optional packages not present in APT: {', '.join(plan.skipped_optional)}"
         )
 
+    if plan.target_dm_name == "sddm":
+        _preseed_sddm_debconf(runner)
+
     runner.run(["apt-get", "update"], sudo=True)
     runner.run(
         ["apt-get", "install", "-y", "--no-install-recommends", *plan.packages],
@@ -331,6 +372,15 @@ def task_install_kde_plasma(
     )
 
     _switch_display_manager(runner, plan)
+
+    if not runner.dry_run:
+        sessions = find_plasma_session_files()
+        if not sessions:
+            raise RuntimeError(
+                "KDE Plasma packages finished installing, but no Plasma session .desktop file "
+                "was found in /usr/share/wayland-sessions or /usr/share/xsessions."
+            )
+        runner.log(f"Verified Plasma login session(s): {', '.join(sessions)}")
 
     runner.log(
         f"Minimal KDE Plasma {plan.plasma_version} installation complete! "

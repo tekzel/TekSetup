@@ -87,6 +87,16 @@ CATEGORIES = [
 TASKS: list[SetupTask] = [
     # --- System Setup ---
     SetupTask(
+        id="remove_firefox",
+        name="Uninstall Firefox",
+        category="System Setup",
+        description="Removes Firefox cleanly across APT, Snap, and Flatpak (runs before system updates).",
+        runner=task_remove_firefox,
+        needs_sudo=True,
+        check_fn=check_firefox_removed,
+        badge="Remove",
+    ),
+    SetupTask(
         id="update_system",
         name="Full System Update",
         category="System Setup",
@@ -134,16 +144,6 @@ TASKS: list[SetupTask] = [
         badge="Hardware",
     ),
     # --- Applications ---
-    SetupTask(
-        id="remove_firefox",
-        name="Uninstall Firefox",
-        category="Applications",
-        description="Removes Firefox cleanly across APT, Snap, and Flatpak.",
-        runner=task_remove_firefox,
-        needs_sudo=True,
-        check_fn=check_firefox_removed,
-        badge="Remove",
-    ),
     SetupTask(
         id="install_floorp",
         name="Floorp Web Browser",
@@ -355,10 +355,10 @@ PRESETS: dict[str, dict[str, Any]] = {
         "label": "KDE Neon (Full Setup)",
         "description": "Everything for a fresh KDE Neon install including PlasmaDesign, theme bundle, Timeshift, Fish, Starship, micro, eza & Superfile.",
         "tasks": [
+            "remove_firefox",
             "update_system",
             "enable_flathub",
             "essentials_codecs",
-            "remove_firefox",
             "install_floorp",
             "install_fastfetch",
             "install_superfile",
@@ -383,10 +383,10 @@ PRESETS: dict[str, dict[str, Any]] = {
         "label": "Linux Mint (Full Setup)",
         "description": "Everything for a fresh Linux Mint install including Konsole, micro, eza, Fish, Starship & bundled configs.",
         "tasks": [
+            "remove_firefox",
             "update_system",
             "enable_flathub",
             "essentials_codecs",
-            "remove_firefox",
             "install_floorp",
             "install_fastfetch",
             "install_superfile",
@@ -465,5 +465,8 @@ def get_preset_tasks(preset_id: str, sysinfo: SystemInfo) -> list[str]:
         else:
             insert_at = 0
         tasks.insert(insert_at, "install_kde_plasma")
+        # Minimal KDE Plasma 6 already installs Konsole
+        if "install_konsole" in tasks:
+            tasks.remove("install_konsole")
 
     return tasks

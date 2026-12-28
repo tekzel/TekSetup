@@ -613,6 +613,25 @@ class TekSetupWindow(QtWidgets.QMainWindow):
     def _is_task_unavailable(self, tid: str) -> bool:
         return tid == "install_kde_plasma" and bool(self._kde_unavailable_reason)
 
+    def _is_konsole_covered_by_kde(self) -> bool:
+        kde_cb = self.checkboxes.get("install_kde_plasma")
+        return bool(kde_cb is not None and kde_cb.isChecked())
+
+    def _sync_konsole_with_kde(self) -> None:
+        konsole_cb = self.checkboxes.get("install_konsole")
+        if konsole_cb is None:
+            return
+        running = self.worker is not None or self.update_worker is not None
+        if self._is_konsole_covered_by_kde():
+            konsole_cb.blockSignals(True)
+            konsole_cb.setChecked(False)
+            konsole_cb.blockSignals(False)
+            konsole_cb.setEnabled(False)
+            konsole_cb.setToolTip("Included automatically with Minimal KDE Plasma 6")
+        else:
+            konsole_cb.setEnabled(not running)
+            konsole_cb.setToolTip("")
+
     def _toggle_kde_install_checkbox(self) -> None:
         cb = self.checkboxes.get("install_kde_plasma")
         if cb is not None and cb.isEnabled():
@@ -650,6 +669,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         return [t.id for t in TASKS if self.checkboxes[t.id].isChecked()]
 
     def _update_run_button_label(self) -> None:
+        self._sync_konsole_with_kde()
         count = len(self._selected_task_ids())
         prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
         self.btn_run.setText(f"{prefix} Selected ({count})")
@@ -851,7 +871,10 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.opt_kde_dm.setEnabled(kde_opts_enabled)
         self.opt_kde_x11.setEnabled(kde_opts_enabled and not bool(self._kde_x11_unavailable_reason))
         for tid, cb in self.checkboxes.items():
-            cb.setEnabled(not running and not self._is_task_unavailable(tid))
+            disabled = self._is_task_unavailable(tid) or (
+                tid == "install_konsole" and self._is_konsole_covered_by_kde()
+            )
+            cb.setEnabled(not running and not disabled)
         self._sync_kde_banner_toggle()
 
     def _on_run(self) -> None:
