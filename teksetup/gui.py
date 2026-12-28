@@ -176,17 +176,22 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self._last_statuses: dict[str, tuple[bool, str]] = {}
         self._auto_deselect_on_status: bool = True
         self._kde_unavailable_reason: str = ""
+        self._kde_x11_unavailable_reason: str = ""
         self.kde_banner: Optional[QtWidgets.QFrame] = None
         self.btn_kde_toggle: Optional[QtWidgets.QPushButton] = None
 
+        apt_info = self.sysinfo.plasma_apt
         if not self.sysinfo.has_plasma6:
-            apt_info = self.sysinfo.plasma_apt
             if apt_info is None or not apt_info.supported:
                 self._kde_unavailable_reason = (
                     apt_info.reason
                     if (apt_info is not None and apt_info.reason)
                     else "Native KDE Plasma 6.6+ is not available in this distro's repositories"
                 )
+        if apt_info is not None and apt_info.supported and not apt_info.has_x11_session:
+            self._kde_x11_unavailable_reason = (
+                "Plasma X11 session packages are not available in this distro's APT repositories"
+            )
 
         self.setWindowTitle(f"{__app_name__} v{__version__}")
         self.resize(1120, 740)
@@ -373,17 +378,51 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         kde_dm_row = QtWidgets.QHBoxLayout()
         kde_dm_row.addWidget(QtWidgets.QLabel("KDE Login Manager:"))
         self.opt_kde_dm = QtWidgets.QComboBox()
-        self.opt_kde_dm.addItem("Auto (Plasma Login Manager if available, else SDDM)", "auto")
-        self.opt_kde_dm.addItem("Plasma Login Manager", "plasmalogin")
-        self.opt_kde_dm.addItem("SDDM", "sddm")
-        self.opt_kde_dm.addItem("Keep existing display manager", "keep")
+        apt_info = self.sysinfo.plasma_apt
+        auto_dm_label = (
+            f"Auto ({apt_info.login_manager_label})"
+            if (apt_info is not None and apt_info.login_manager_label)
+            else "Auto (Plasma Login Manager if available, else SDDM)"
+        )
+        has_plasmalogin = bool(apt_info is not None and apt_info.plasmalogin_pkg)
+        has_sddm = True if apt_info is None else bool(apt_info.has_sddm)
+
+        dm_entries = [
+            (auto_dm_label, "auto", True),
+            (
+                "Plasma Login Manager"
+                if has_plasmalogin
+                else "Plasma Login Manager (not in this distro's APT repos)",
+                "plasmalogin",
+                has_plasmalogin,
+            ),
+            (
+                "SDDM" if has_sddm else "SDDM (not in this distro's APT repos)",
+                "sddm",
+                has_sddm,
+            ),
+            ("Keep existing display manager", "keep", True),
+        ]
+        dm_model = self.opt_kde_dm.model()
+        for label, value, enabled in dm_entries:
+            idx = self.opt_kde_dm.count()
+            self.opt_kde_dm.addItem(label, value)
+            if not enabled and hasattr(dm_model, "item"):
+                item = dm_model.item(idx)
+                if item is not None:
+                    item.setEnabled(False)
         kde_dm_row.addWidget(self.opt_kde_dm, 1)
         opt_layout.addLayout(kde_dm_row)
 
         self.opt_kde_x11 = QtWidgets.QCheckBox(
             "Include Plasma X11 session if available (Plasma 6.6–6.7; skipped on 6.8+)"
         )
-        self.opt_kde_x11.setChecked(True)
+        if self._kde_x11_unavailable_reason:
+            self.opt_kde_x11.setChecked(False)
+            self.opt_kde_x11.setEnabled(False)
+            self.opt_kde_x11.setToolTip(self._kde_x11_unavailable_reason)
+        else:
+            self.opt_kde_x11.setChecked(True)
         opt_layout.addWidget(self.opt_kde_x11)
 
         if self._kde_unavailable_reason:
@@ -810,7 +849,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.btn_refresh.setEnabled(not running)
         kde_opts_enabled = not running and not bool(self._kde_unavailable_reason)
         self.opt_kde_dm.setEnabled(kde_opts_enabled)
-        self.opt_kde_x11.setEnabled(kde_opts_enabled)
+        self.opt_kde_x11.setEnabled(kde_opts_enabled and not bool(self._kde_x11_unavailable_reason))
         for tid, cb in self.checkboxes.items():
             cb.setEnabled(not running and not self._is_task_unavailable(tid))
         self._sync_kde_banner_toggle()

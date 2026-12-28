@@ -463,7 +463,43 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             opts = w1._collect_options()
             self.assertEqual(opts["kde_display_manager"], "auto")
             self.assertTrue(opts["kde_include_x11"])
+            # On Mint 27 / Ubuntu 26.04 (SDDM only), Auto shows SDDM and Plasma Login Manager is disabled
+            self.assertEqual(w1.opt_kde_dm.itemText(0), "Auto (SDDM)")
+            self.assertIn("not in this distro", w1.opt_kde_dm.itemText(1))
+            dm_model = w1.opt_kde_dm.model()
+            self.assertFalse(dm_model.item(1).isEnabled())
+            self.assertTrue(dm_model.item(2).isEnabled())
+            self.assertTrue(dm_model.item(3).isEnabled())
+            self.assertTrue(w1.opt_kde_x11.isEnabled())
             w1.close()
+
+        # 1b. Debian Forky (both Plasma Login Manager and SDDM available)
+        debian_sys = _make_sysinfo(
+            distro_id="debian",
+            distro_pretty="Debian GNU/Linux forky/sid",
+            has_plasma6=False,
+            plasma_apt=PlasmaAptInfo(
+                supported=True,
+                candidate_version=(6, 7, 2),
+                plasmalogin_pkg="plasma-login-manager",
+                login_manager_pkg="plasma-login-manager",
+                login_manager_label="Plasma Login Manager",
+                has_sddm=True,
+                has_x11_session=False,
+            ),
+        )
+        with mock.patch.object(TekSetupWindow, "_refresh_statuses"):
+            w1b = TekSetupWindow(debian_sys, skip_update_check=True)
+            self.assertEqual(w1b.opt_kde_dm.itemText(0), "Auto (Plasma Login Manager)")
+            dm_model_b = w1b.opt_kde_dm.model()
+            self.assertTrue(dm_model_b.item(1).isEnabled())
+            self.assertTrue(dm_model_b.item(2).isEnabled())
+            # X11 unavailable -> checkbox unchecked and disabled even after running toggle
+            self.assertFalse(w1b.opt_kde_x11.isChecked())
+            self.assertFalse(w1b.opt_kde_x11.isEnabled())
+            w1b._set_controls_running(False)
+            self.assertFalse(w1b.opt_kde_x11.isEnabled())
+            w1b.close()
 
         # 2. Unsupported distro (Plasma 5.27): muted banner, checkbox disabled even after All
         unsupported_sys = _make_sysinfo(
