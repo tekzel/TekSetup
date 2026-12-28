@@ -175,6 +175,18 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.status_labels: dict[str, QtWidgets.QLabel] = {}
         self._last_statuses: dict[str, tuple[bool, str]] = {}
         self._auto_deselect_on_status: bool = True
+        self._kde_unavailable_reason: str = ""
+        self.kde_banner: Optional[QtWidgets.QFrame] = None
+        self.btn_kde_toggle: Optional[QtWidgets.QPushButton] = None
+
+        if not self.sysinfo.has_plasma6:
+            apt_info = self.sysinfo.plasma_apt
+            if apt_info is None or not apt_info.supported:
+                self._kde_unavailable_reason = (
+                    apt_info.reason
+                    if (apt_info is not None and apt_info.reason)
+                    else "Native KDE Plasma 6.6+ is not available in this distro's repositories"
+                )
 
         self.setWindowTitle(f"{__app_name__} v{__version__}")
         self.resize(1120, 740)
@@ -257,6 +269,52 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         root.addWidget(header_frame)
 
+        # --- Missing-KDE Contextual Banner (only when Plasma 6 is not detected) ---
+        if not self.sysinfo.has_plasma6:
+            kde_banner = QtWidgets.QFrame()
+            apt_info = self.sysinfo.plasma_apt
+            supported = bool(apt_info and apt_info.supported)
+            kde_banner.setObjectName("kdeBannerInfo" if supported else "kdeBannerMuted")
+            kb_layout = QtWidgets.QHBoxLayout(kde_banner)
+            kb_layout.setContentsMargins(12, 8, 12, 8)
+            kb_layout.setSpacing(10)
+
+            if supported and apt_info is not None:
+                dm_label = apt_info.login_manager_label or "SDDM"
+                ver_label = apt_info.major_minor or "6.6+"
+                msg_html = (
+                    f"<b>KDE Plasma 6 not detected</b> on {self.sysinfo.distro_pretty}. "
+                    f"Minimal <b>KDE Plasma {ver_label}</b> ({dm_label}) is available from your "
+                    "distro's APT repositories and is pre-selected as an optional install. "
+                    "Your current desktop will not be removed."
+                )
+            else:
+                reason = self._kde_unavailable_reason or "requires Plasma 6.6+"
+                msg_html = (
+                    f"<b>KDE Plasma 6 not detected</b> on {self.sysinfo.distro_pretty}. "
+                    f"Native KDE Plasma 6.6+ is not available in this distro's repositories "
+                    f"({reason})."
+                )
+
+            kb_label = QtWidgets.QLabel(msg_html)
+            kb_label.setWordWrap(True)
+            if not supported:
+                kb_label.setStyleSheet("opacity: 0.8;")
+            kb_layout.addWidget(kb_label, 1)
+
+            if supported:
+                self.btn_kde_toggle = QtWidgets.QPushButton("Uncheck KDE Install")
+                self.btn_kde_toggle.setToolTip("Toggle the optional minimal KDE Plasma 6 installation task")
+                self.btn_kde_toggle.clicked.connect(self._toggle_kde_install_checkbox)
+                kb_layout.addWidget(self.btn_kde_toggle)
+
+            btn_dismiss_kde = QtWidgets.QPushButton("Dismiss")
+            btn_dismiss_kde.clicked.connect(lambda: kde_banner.setVisible(False))
+            kb_layout.addWidget(btn_dismiss_kde)
+
+            self.kde_banner = kde_banner
+            root.addWidget(kde_banner)
+
         # --- Main Splitter ---
         splitter = QtWidgets.QSplitter(_ORIENT_H)
         splitter.setChildrenCollapsible(False)
@@ -310,6 +368,34 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         )
         self.opt_auto_drivers.setChecked(False)
         opt_layout.addWidget(self.opt_auto_drivers)
+
+        # KDE Plasma 6 installation options (display manager & conditional X11 session)
+        kde_dm_row = QtWidgets.QHBoxLayout()
+        kde_dm_row.addWidget(QtWidgets.QLabel("KDE Login Manager:"))
+        self.opt_kde_dm = QtWidgets.QComboBox()
+        self.opt_kde_dm.addItem("Auto (Plasma Login Manager if available, else SDDM)", "auto")
+        self.opt_kde_dm.addItem("Plasma Login Manager", "plasmalogin")
+        self.opt_kde_dm.addItem("SDDM", "sddm")
+        self.opt_kde_dm.addItem("Keep existing display manager", "keep")
+        kde_dm_row.addWidget(self.opt_kde_dm, 1)
+        opt_layout.addLayout(kde_dm_row)
+
+        self.opt_kde_x11 = QtWidgets.QCheckBox(
+            "Include Plasma X11 session if available (Plasma 6.6–6.7; skipped on 6.8+)"
+        )
+        self.opt_kde_x11.setChecked(True)
+        opt_layout.addWidget(self.opt_kde_x11)
+
+        if self._kde_unavailable_reason:
+            self.opt_kde_dm.setEnabled(False)
+            self.opt_kde_dm.setToolTip(self._kde_unavailable_reason)
+            self.opt_kde_x11.setEnabled(False)
+            self.opt_kde_x11.setToolTip(self._kde_unavailable_reason)
+            kde_cb = self.checkboxes.get("install_kde_plasma")
+            if kde_cb is not None:
+                kde_cb.setChecked(False)
+                kde_cb.setEnabled(False)
+                kde_cb.setToolTip(self._kde_unavailable_reason)
 
         # Plasma 6 Theme selector dropdown
         theme_pick_row = QtWidgets.QHBoxLayout()
@@ -426,6 +512,16 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 border-radius: 8px;
                 background-color: palette(alternate-base);
             }
+            #kdeBannerInfo {
+                border: 1px solid #3498db;
+                border-radius: 8px;
+                background-color: palette(alternate-base);
+            }
+            #kdeBannerMuted {
+                border: 1px solid palette(mid);
+                border-radius: 8px;
+                background-color: palette(alternate-base);
+            }
             """
         )
 
@@ -475,19 +571,39 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         if preset_id:
             self._apply_preset(preset_id)
 
+    def _is_task_unavailable(self, tid: str) -> bool:
+        return tid == "install_kde_plasma" and bool(self._kde_unavailable_reason)
+
+    def _toggle_kde_install_checkbox(self) -> None:
+        cb = self.checkboxes.get("install_kde_plasma")
+        if cb is not None and cb.isEnabled():
+            cb.setChecked(not cb.isChecked())
+
+    def _sync_kde_banner_toggle(self) -> None:
+        if self.btn_kde_toggle is None:
+            return
+        cb = self.checkboxes.get("install_kde_plasma")
+        if cb is None:
+            return
+        self.btn_kde_toggle.setText(
+            "Uncheck KDE Install" if cb.isChecked() else "Select KDE Install"
+        )
+        self.btn_kde_toggle.setEnabled(cb.isEnabled() and self.worker is None)
+
     def _apply_preset(self, preset_id: str) -> None:
         selected = set(get_preset_tasks(preset_id, self.sysinfo))
         for tid, cb in self.checkboxes.items():
             already_done = self._last_statuses.get(tid, (False, ""))[0]
+            unavailable = self._is_task_unavailable(tid)
             cb.blockSignals(True)
-            cb.setChecked(tid in selected and not already_done)
+            cb.setChecked(tid in selected and not already_done and not unavailable)
             cb.blockSignals(False)
         self._update_run_button_label()
 
     def _set_all_checked(self, checked: bool) -> None:
-        for cb in self.checkboxes.values():
+        for tid, cb in self.checkboxes.items():
             cb.blockSignals(True)
-            cb.setChecked(checked)
+            cb.setChecked(checked and not self._is_task_unavailable(tid))
             cb.blockSignals(False)
         self._update_run_button_label()
 
@@ -499,6 +615,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
         self.btn_run.setText(f"{prefix} Selected ({count})")
         self.btn_run.setEnabled(count > 0 and self.worker is None)
+        self._sync_kde_banner_toggle()
 
     def _on_theme_combo_changed(self) -> None:
         is_custom = self.opt_theme_combo.currentData() == "custom"
@@ -622,6 +739,21 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                     lbl.setStyleSheet("font-size: 8.5pt; color: #f39c12; font-weight: 600;")
                 else:
                     lbl.setStyleSheet("font-size: 8.5pt; opacity: 0.65;")
+            if tid == "install_kde_plasma" and not ok and (
+                text.startswith("Unavailable") or text.startswith("Unsupported")
+            ):
+                self._kde_unavailable_reason = text
+                cb = self.checkboxes.get(tid)
+                if cb is not None:
+                    cb.blockSignals(True)
+                    cb.setChecked(False)
+                    cb.setEnabled(False)
+                    cb.setToolTip(text)
+                    cb.blockSignals(False)
+                self.opt_kde_dm.setEnabled(False)
+                self.opt_kde_dm.setToolTip(text)
+                self.opt_kde_x11.setEnabled(False)
+                self.opt_kde_x11.setToolTip(text)
             if ok and self._auto_deselect_on_status:
                 cb = self.checkboxes.get(tid)
                 if cb and cb.isChecked():
@@ -638,6 +770,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             "fastfetch_on_terminal": self.opt_fastfetch_bashrc.isChecked(),
             "plasmadesign_git_dev": self.opt_plasmadesign_git.isChecked(),
             "auto_install_drivers": self.opt_auto_drivers.isChecked(),
+            "kde_display_manager": self.opt_kde_dm.currentData() or "auto",
+            "kde_include_x11": self.opt_kde_x11.isChecked(),
             "selected_theme_id": self.opt_theme_combo.currentData() or "",
             "theme_archive_path": self.opt_theme_archive.text().strip(),
             "dotfiles_source": self.opt_dotfiles.text().strip(),
@@ -674,8 +808,12 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.preset_combo.setEnabled(not running)
         self.chk_dry_run.setEnabled(not running)
         self.btn_refresh.setEnabled(not running)
-        for cb in self.checkboxes.values():
-            cb.setEnabled(not running)
+        kde_opts_enabled = not running and not bool(self._kde_unavailable_reason)
+        self.opt_kde_dm.setEnabled(kde_opts_enabled)
+        self.opt_kde_x11.setEnabled(kde_opts_enabled)
+        for tid, cb in self.checkboxes.items():
+            cb.setEnabled(not running and not self._is_task_unavailable(tid))
+        self._sync_kde_banner_toggle()
 
     def _on_run(self) -> None:
         task_ids = self._selected_task_ids()

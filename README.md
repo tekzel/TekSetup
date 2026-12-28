@@ -16,12 +16,13 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
 
 ## Features
 
-- **Distro-Aware Presets:** Automatically detects **KDE Neon** vs **Linux Mint** (and desktop environment / session / architecture) and pre-selects the right preset:
+- **Distro-Aware Presets & Minimal KDE Plasma 6.6+ Detection:** Automatically detects **KDE Neon** vs **Linux Mint** (and desktop environment / session / architecture / APT Plasma version) and pre-selects the right preset:
   - Uses `pkcon` on KDE Neon and `apt` on Linux Mint for system updates.
   - Pre-selects KDE Plasma 6 items (**PlasmaDesign** & pre-packaged Plasma 6 themes) only when KDE Plasma 6 is detected.
+  - On non-KDE APT distros whose native repositories ship **KDE Plasma 6.6+** (e.g., Ubuntu 26.04 / Linux Mint 27, Debian Forky/Sid), displays a missing-KDE notice and pre-selects an optional minimal **KDE Plasma 6** install (`--no-install-recommends` Wayland core, conditional X11 session on Plasma 6.6–6.7, automatic Plasma Login Manager / SDDM switching without removing existing desktops, plus Konsole, Dolphin, and Kate). Never installs Plasma 5.x or adds third-party PPAs.
   - Installs `mint-meta-codecs` on Mint or non-interactive GStreamer/FFmpeg codecs on Neon/Ubuntu.
 - **Included Applications & System Tasks:**
-  - **System Setup:** Full system update, Flathub setup, CLI essentials + FUSE 2 + codecs, hardware drivers check (with optional auto-install).
+  - **System Setup:** Full system update, Flathub setup, CLI essentials + FUSE 2 + codecs, optional minimal **KDE Plasma 6.6+** desktop installation, hardware drivers check (with optional auto-install).
   - **Uninstall Firefox:** Cleanly removes Firefox across `apt`, `snap`, and `flatpak`.
   - **Floorp Web Browser:** Installs from Flathub and sets as default browser.
   - **fastfetch:** Official PPA with automatic GitHub Release `.deb` fallback.
@@ -57,6 +58,10 @@ python3 main.py --cli --preset auto --dry-run
 
 # Run specific tasks via CLI
 python3 main.py --cli --tasks install_fastfetch,install_floorp --dry-run
+
+# Preview optional minimal KDE Plasma 6.6+ install (choose DM or skip X11)
+python3 main.py --cli --tasks install_kde_plasma --kde-dm auto --dry-run
+python3 main.py --cli --tasks install_kde_plasma --kde-dm keep --no-kde-x11 --dry-run
 ```
 
 ## Adding New Apps or Tasks

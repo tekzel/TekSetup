@@ -329,8 +329,18 @@ def _install_theme_archive(archive_path: str, runner: CommandRunner) -> None:
 def task_apply_plasma_theme(
     runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
 ) -> None:
-    if not sysinfo.is_kde and not runner.dry_run:
-        runner.log("Skipping KDE Plasma 6 theme: current desktop is not KDE Plasma 6.")
+    if not sysinfo.is_running_kde and not runner.dry_run:
+        if sysinfo.has_plasma6:
+            runner.log(
+                "Skipping KDE Plasma 6 theme: KDE Plasma 6 is installed, but you are not "
+                f"currently in a live Plasma session (detected: {sysinfo.desktop_env}). "
+                "Reboot or log out and choose the Plasma session first, then re-run Apply KDE Plasma 6 Theme."
+            )
+        else:
+            runner.log(
+                "Skipping KDE Plasma 6 theme: current desktop is not a live KDE Plasma 6 session. "
+                "If you just installed KDE Plasma 6, reboot and log into the Plasma session first."
+            )
         return
 
     selected_id = (options.get("selected_theme_id") or "").strip()

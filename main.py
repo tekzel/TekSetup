@@ -98,6 +98,8 @@ def _run_cli(args: argparse.Namespace) -> int:
         "fastfetch_on_terminal": not args.no_fastfetch_bashrc,
         "plasmadesign_git_dev": args.plasmadesign_git,
         "auto_install_drivers": args.auto_drivers,
+        "kde_display_manager": args.kde_dm,
+        "kde_include_x11": not args.no_kde_x11,
         "selected_theme_id": "custom" if args.theme_archive else (args.theme or ""),
         "theme_archive_path": args.theme_archive or "",
         "dotfiles_source": args.dotfiles or "",
@@ -163,6 +165,17 @@ def main() -> int:
     )
     parser.add_argument("--plasmadesign-git", action="store_true", help="Install PlasmaDesign from git")
     parser.add_argument("--auto-drivers", action="store_true", help="Auto-install recommended drivers")
+    parser.add_argument(
+        "--kde-dm",
+        choices=["auto", "plasmalogin", "sddm", "keep"],
+        default="auto",
+        help="Login manager for minimal KDE Plasma 6 install (default: auto)",
+    )
+    parser.add_argument(
+        "--no-kde-x11",
+        action="store_true",
+        help="Omit optional Plasma X11 session packages even if available in APT",
+    )
     parser.add_argument("--no-fastfetch-bashrc", action="store_true", help="Don't add fastfetch to .bashrc")
     parser.add_argument(
         "--theme",

@@ -52,6 +52,7 @@ from .tasks.desktop import (
     task_configure_shell,
     task_install_bundled_configs,
 )
+from .tasks.kde import check_kde_plasma, task_install_kde_plasma
 from .tasks.system import (
     check_flathub,
     task_check_drivers,
@@ -112,6 +113,16 @@ TASKS: list[SetupTask] = [
         runner=task_install_essentials_codecs,
         needs_sudo=True,
         badge="APT",
+    ),
+    SetupTask(
+        id="install_kde_plasma",
+        name="Install Minimal KDE Plasma 6",
+        category="System Setup",
+        description="Installs minimal KDE Plasma 6.6+ (Wayland, optional X11, Plasma Login Manager/SDDM, Konsole/Dolphin/Kate) from distro APT repos without removing your current desktop.",
+        runner=task_install_kde_plasma,
+        needs_sudo=True,
+        check_fn=check_kde_plasma,
+        badge="Desktop • APT",
     ),
     SetupTask(
         id="check_drivers",
@@ -437,4 +448,22 @@ def get_preset_tasks(preset_id: str, sysinfo: SystemInfo) -> list[str]:
     if preset_id == "auto":
         preset_id = sysinfo.recommended_preset
     preset = PRESETS.get(preset_id, PRESETS["minimal"])
-    return list(preset["tasks"])
+    tasks = list(preset["tasks"])
+
+    # Pre-select minimal KDE Plasma 6.6+ on supported non-KDE distros
+    if (
+        preset_id in ("linux_mint", "minimal")
+        and not sysinfo.has_plasma6
+        and sysinfo.plasma_apt is not None
+        and sysinfo.plasma_apt.supported
+        and "install_kde_plasma" not in tasks
+    ):
+        if "essentials_codecs" in tasks:
+            insert_at = tasks.index("essentials_codecs") + 1
+        elif "update_system" in tasks:
+            insert_at = tasks.index("update_system") + 1
+        else:
+            insert_at = 0
+        tasks.insert(insert_at, "install_kde_plasma")
+
+    return tasks
