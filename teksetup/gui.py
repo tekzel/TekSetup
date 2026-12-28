@@ -179,6 +179,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self._kde_x11_unavailable_reason: str = ""
         self.kde_banner: Optional[QtWidgets.QFrame] = None
         self.btn_kde_toggle: Optional[QtWidgets.QPushButton] = None
+        self.theme_picker_container: Optional[QtWidgets.QWidget] = None
 
         apt_info = self.sysinfo.plasma_apt
         if not self.sysinfo.has_plasma6:
@@ -436,31 +437,6 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 kde_cb.setEnabled(False)
                 kde_cb.setToolTip(self._kde_unavailable_reason)
 
-        # Plasma 6 Theme selector dropdown
-        theme_pick_row = QtWidgets.QHBoxLayout()
-        theme_pick_row.addWidget(QtWidgets.QLabel("Plasma 6 Theme:"))
-        self.opt_theme_combo = QtWidgets.QComboBox()
-        for theme in load_theme_catalog():
-            self.opt_theme_combo.addItem(theme["name"], theme["id"])
-        self.opt_theme_combo.addItem("Custom .tar.gz file…", "custom")
-        self.opt_theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
-        theme_pick_row.addWidget(self.opt_theme_combo, 1)
-        opt_layout.addLayout(theme_pick_row)
-
-        # Custom theme archive picker (shown/enabled when Custom is chosen)
-        self.custom_theme_widget = QtWidgets.QWidget()
-        theme_row = QtWidgets.QHBoxLayout(self.custom_theme_widget)
-        theme_row.setContentsMargins(0, 0, 0, 0)
-        theme_row.addWidget(QtWidgets.QLabel("Custom Theme (.tar.gz):"))
-        self.opt_theme_archive = QtWidgets.QLineEdit()
-        self.opt_theme_archive.setPlaceholderText("Select a PlasmaDesign portable theme archive")
-        btn_browse_theme = QtWidgets.QPushButton("Browse…")
-        btn_browse_theme.clicked.connect(self._browse_theme_archive)
-        theme_row.addWidget(self.opt_theme_archive, 1)
-        theme_row.addWidget(btn_browse_theme)
-        self.custom_theme_widget.setVisible(self.opt_theme_combo.currentData() == "custom")
-        opt_layout.addWidget(self.custom_theme_widget)
-
         # Dotfiles repo/folder
         dot_row = QtWidgets.QHBoxLayout()
         dot_row.addWidget(QtWidgets.QLabel("Dotfiles URL / Folder:"))
@@ -601,7 +577,42 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         v.addLayout(top)
         v.addWidget(desc)
+        if task.id == "apply_plasma_theme":
+            v.addWidget(self._create_plasma_theme_picker())
         return row
+
+    def _create_plasma_theme_picker(self) -> QtWidgets.QWidget:
+        """Create the Plasma 6 theme dropdown and conditional custom archive picker."""
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(container)
+        layout.setContentsMargins(24, 4, 0, 2)
+        layout.setSpacing(6)
+
+        theme_pick_row = QtWidgets.QHBoxLayout()
+        theme_pick_row.addWidget(QtWidgets.QLabel("Theme:"))
+        self.opt_theme_combo = QtWidgets.QComboBox()
+        for theme in load_theme_catalog():
+            self.opt_theme_combo.addItem(theme["name"], theme["id"])
+        self.opt_theme_combo.addItem("Custom .tar.gz file…", "custom")
+        self.opt_theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        theme_pick_row.addWidget(self.opt_theme_combo, 1)
+        layout.addLayout(theme_pick_row)
+
+        self.custom_theme_widget = QtWidgets.QWidget()
+        theme_row = QtWidgets.QHBoxLayout(self.custom_theme_widget)
+        theme_row.setContentsMargins(0, 0, 0, 0)
+        theme_row.addWidget(QtWidgets.QLabel("Custom Theme (.tar.gz):"))
+        self.opt_theme_archive = QtWidgets.QLineEdit()
+        self.opt_theme_archive.setPlaceholderText("Select a PlasmaDesign portable theme archive")
+        btn_browse_theme = QtWidgets.QPushButton("Browse…")
+        btn_browse_theme.clicked.connect(self._browse_theme_archive)
+        theme_row.addWidget(self.opt_theme_archive, 1)
+        theme_row.addWidget(btn_browse_theme)
+        self.custom_theme_widget.setVisible(self.opt_theme_combo.currentData() == "custom")
+        layout.addWidget(self.custom_theme_widget)
+
+        self.theme_picker_container = container
+        return container
 
     # --- UI Interactions ---
 
@@ -668,8 +679,17 @@ class TekSetupWindow(QtWidgets.QMainWindow):
     def _selected_task_ids(self) -> list[str]:
         return [t.id for t in TASKS if self.checkboxes[t.id].isChecked()]
 
+    def _sync_plasma_theme_picker(self) -> None:
+        if self.theme_picker_container is None:
+            return
+        theme_cb = self.checkboxes.get("apply_plasma_theme")
+        running = self.worker is not None or self.update_worker is not None
+        enabled = bool(theme_cb is not None and theme_cb.isChecked()) and not running
+        self.theme_picker_container.setEnabled(enabled)
+
     def _update_run_button_label(self) -> None:
         self._sync_konsole_with_kde()
+        self._sync_plasma_theme_picker()
         count = len(self._selected_task_ids())
         prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
         self.btn_run.setText(f"{prefix} Selected ({count})")
@@ -875,6 +895,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 tid == "install_konsole" and self._is_konsole_covered_by_kde()
             )
             cb.setEnabled(not running and not disabled)
+        self._sync_plasma_theme_picker()
         self._sync_kde_banner_toggle()
 
     def _on_run(self) -> None:

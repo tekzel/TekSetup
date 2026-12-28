@@ -616,7 +616,7 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             self.assertFalse(w2.checkboxes["install_kde_plasma"].isChecked())
             w2.close()
 
-        # 3. Existing KDE Plasma 6: no missing-KDE banner
+        # 3. Existing KDE Plasma 6: no missing-KDE banner; theme picker tracks apply_plasma_theme checkbox
         kde_sys = _make_sysinfo(
             distro_id="neon",
             desktop_env="KDE Plasma 6",
@@ -628,6 +628,18 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
         with mock.patch.object(TekSetupWindow, "_refresh_statuses"):
             w3 = TekSetupWindow(kde_sys, skip_update_check=True)
             self.assertIsNone(w3.kde_banner)
+            self.assertIsNotNone(w3.theme_picker_container)
+            self.assertTrue(w3.checkboxes["apply_plasma_theme"].isChecked())
+            self.assertTrue(w3.theme_picker_container.isEnabled())
+            self.assertTrue(w3.opt_theme_combo.isEnabled())
+            # Unchecking apply_plasma_theme grays out the theme selector dropdown
+            w3.checkboxes["apply_plasma_theme"].setChecked(False)
+            self.assertFalse(w3.theme_picker_container.isEnabled())
+            self.assertFalse(w3.opt_theme_combo.isEnabled())
+            # Re-checking re-enables it
+            w3.checkboxes["apply_plasma_theme"].setChecked(True)
+            self.assertTrue(w3.theme_picker_container.isEnabled())
+            self.assertTrue(w3.opt_theme_combo.isEnabled())
             w3.close()
         _ = app
 
