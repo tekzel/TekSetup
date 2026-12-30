@@ -6,6 +6,7 @@ import filecmp
 import hashlib
 import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -315,6 +316,70 @@ def task_install_bundled_configs(
 # ---------------------------------------------------------------------------
 
 
+_WALLPAPER_APPLIED_RE = re.compile(
+    r"Successfully set the wallpaper for all desktops to the image\s+(.+)$"
+)
+_SKIPPED_SDDM_RE = re.compile(
+    r"Skipped SDDM login screen install\.\s*Run later with:\s*sudo\s+(.+)$"
+)
+_SKIPPED_PLASMALOGIN_RE = re.compile(
+    r"Skipped Plasma Login Manager setup\.\s*Run later with:\s*sudo\s+(.+)$"
+)
+
+
+def _parse_skipped_login_theme_cmd(lines: list[str]) -> Optional[tuple[str, str, str]]:
+    """Detect if theme install.sh skipped SDDM/PlasmaLogin setup due to no sudo TTY."""
+    wallpaper = ""
+    for line in lines:
+        w_match = _WALLPAPER_APPLIED_RE.search(line.strip())
+        if w_match:
+            wallpaper = w_match.group(1).strip()
+
+    for line in lines:
+        stripped = line.strip()
+        sddm_match = _SKIPPED_SDDM_RE.search(stripped)
+        if sddm_match:
+            return ("sddm", sddm_match.group(1).strip(), wallpaper)
+        pl_match = _SKIPPED_PLASMALOGIN_RE.search(stripped)
+        if pl_match:
+            return ("plasmalogin", pl_match.group(1).strip(), wallpaper)
+
+    return None
+
+
+def _apply_skipped_login_theme(
+    dm_kind: str, helper_path: str, wallpaper_path: str, runner: CommandRunner
+) -> None:
+    """Run skipped SDDM/PlasmaLogin theme helper directly from TekSetup with elevation."""
+    label = "SDDM" if dm_kind == "sddm" else "Plasma Login Manager"
+    if not os.path.isfile(helper_path):
+        runner.log(
+            f"Warning: {label} theme helper script not found at {helper_path}."
+        )
+        return
+
+    cmd = ["bash", helper_path]
+    if dm_kind == "plasmalogin":
+        share_dir = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        cmd.extend(["--share-dir", share_dir])
+        if wallpaper_path and os.path.isfile(wallpaper_path):
+            cmd.extend(["--wallpaper-file", wallpaper_path])
+
+    if CommandRunner.has_cached_sudo():
+        runner.log(f"Applying {label} login screen theme with elevated privileges...")
+        runner.run(cmd, sudo=True)
+    elif shutil.which("pkexec"):
+        runner.log(
+            f"Requesting graphical elevation (pkexec) to apply {label} login screen theme..."
+        )
+        runner.run(["pkexec", *cmd])
+    else:
+        runner.log(
+            f"Warning: Could not elevate automatically for {label} login screen theme. "
+            f"Run manually: sudo {helper_path}"
+        )
+
+
 def _install_theme_archive(archive_path: str, runner: CommandRunner) -> None:
     if runner.dry_run:
         runner.log(f"[DRY RUN] Extract {archive_path} and execute bundled install.sh")
@@ -337,7 +402,22 @@ def _install_theme_archive(archive_path: str, runner: CommandRunner) -> None:
             raise RuntimeError(f"No install.sh found inside {archive_path}")
 
         runner.log("Running theme bundle install.sh...")
-        runner.run(["bash", install_sh], cwd=os.path.dirname(install_sh))
+        captured_lines: list[str] = []
+        orig_log_cb = runner.log_cb
+
+        def _tee_log(msg: str) -> None:
+            captured_lines.append(msg)
+            orig_log_cb(msg)
+
+        runner.log_cb = _tee_log
+        try:
+            runner.run(["bash", install_sh], cwd=os.path.dirname(install_sh))
+        finally:
+            runner.log_cb = orig_log_cb
+
+        skipped = _parse_skipped_login_theme_cmd(captured_lines)
+        if skipped is not None:
+            _apply_skipped_login_theme(*skipped, runner)
 
 
 def load_pending_plasma_theme(

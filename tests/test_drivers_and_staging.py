@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
 
+from teksetup.catalog import TASK_BY_ID
 from teksetup.runner import CommandRunner
 from teksetup.system_info import PlasmaAptInfo, SystemInfo
 from teksetup.tasks.desktop import (
+    _install_theme_archive,
+    _parse_skipped_login_theme_cmd,
     check_plasma_theme,
     clear_pending_plasma_theme,
     load_pending_plasma_theme,
@@ -216,6 +220,196 @@ class TestStagedPlasmaThemeAutostart(unittest.TestCase):
             self.assertTrue(win.theme_picker_container.isEnabled())
             win.close()
         _ = app
+
+
+class TestProgressBarAndSddmElevation(unittest.TestCase):
+    def test_apply_plasma_theme_needs_sudo(self) -> None:
+        self.assertTrue(TASK_BY_ID["apply_plasma_theme"].needs_sudo)
+
+    def test_progress_bar_percentage_hidden_until_started_and_reset_on_clear(self) -> None:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from teksetup.gui import TekSetupWindow
+        from teksetup.qt_compat import QtWidgets
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with mock.patch.object(TekSetupWindow, "_refresh_statuses"):
+            win = TekSetupWindow(_make_mint_sysinfo(), skip_update_check=True)
+            self.assertEqual(win.progress_bar.format(), "%p%")
+            self.assertFalse(win.progress_bar.isTextVisible())
+
+            # Simulate start of a 2-task run
+            win.progress_bar.setRange(0, 2)
+            win.progress_bar.setValue(0)
+            win.progress_bar.setFormat("%p%")
+            win.progress_bar.setTextVisible(True)
+            self.assertTrue(win.progress_bar.isTextVisible())
+            self.assertEqual(win.progress_bar.text(), "0%")
+
+            win._on_task_finished("update_system", True, "Done")
+            self.assertEqual(win.progress_bar.text(), "50%")
+            win._on_task_finished("enable_flathub", True, "Done")
+            self.assertEqual(win.progress_bar.text(), "100%")
+
+            # Clearing log while idle resets bar value and hides text
+            win._clear_log()
+            self.assertEqual(win.progress_bar.value(), 0)
+            self.assertFalse(win.progress_bar.isTextVisible())
+            win.close()
+        _ = app
+
+    def test_parse_skipped_login_theme_cmd(self) -> None:
+        sddm_lines = [
+            "Detected SDDM (sddm.service). Installing SDDM login screen theme (requires sudo)...",
+            "sudo: A terminal is required to authenticate",
+            "Skipped SDDM login screen install. Run later with: sudo /home/u/.local/share/sddm/themes/Demo/install-sddm.sh",
+        ]
+        self.assertEqual(
+            _parse_skipped_login_theme_cmd(sddm_lines),
+            ("sddm", "/home/u/.local/share/sddm/themes/Demo/install-sddm.sh", ""),
+        )
+
+        pl_lines = [
+            "Successfully set the wallpaper for all desktops to the image /home/u/.local/share/wallpapers/Demo/bg.png",
+            "Skipped Plasma Login Manager setup. Run later with: sudo /home/u/.local/share/plasmalogin/themes/Demo/install-plasmalogin.sh",
+        ]
+        self.assertEqual(
+            _parse_skipped_login_theme_cmd(pl_lines),
+            (
+                "plasmalogin",
+                "/home/u/.local/share/plasmalogin/themes/Demo/install-plasmalogin.sh",
+                "/home/u/.local/share/wallpapers/Demo/bg.png",
+            ),
+        )
+
+        ok_lines = [
+            "Installed and activated SDDM login theme 'Demo' at /usr/share/sddm/themes/Demo",
+            "Done! 'Demo' is installed and applied.",
+        ]
+        self.assertIsNone(_parse_skipped_login_theme_cmd(ok_lines))
+
+    def _build_mock_theme_archive(self, tmpdir: str, install_sh_body: str) -> str:
+        src_dir = os.path.join(tmpdir, "DemoTheme")
+        os.makedirs(src_dir, exist_ok=True)
+        install_sh = os.path.join(src_dir, "install.sh")
+        with open(install_sh, "w", encoding="utf-8") as fh:
+            fh.write(install_sh_body)
+        os.chmod(install_sh, 0o755)
+        archive_path = os.path.join(tmpdir, "DemoTheme.tar.gz")
+        with tarfile.open(archive_path, "w:gz") as tf:
+            tf.add(src_dir, arcname="DemoTheme")
+        return archive_path
+
+    def test_install_theme_archive_elevates_skipped_sddm_via_sudo_and_pkexec(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="teksetup-sddm-elev-") as tmp:
+            helper_path = os.path.join(tmp, "install-sddm.sh")
+            with open(helper_path, "w", encoding="utf-8") as fh:
+                fh.write("#!/usr/bin/env bash\nexit 0\n")
+            os.chmod(helper_path, 0o755)
+
+            archive_path = self._build_mock_theme_archive(
+                tmp,
+                f"#!/usr/bin/env bash\n"
+                f"echo 'Skipped SDDM login screen install. Run later with: sudo {helper_path}'\n",
+            )
+
+            # 1. Cached sudo -> runs directly with sudo=True
+            recorded_sudo: list[tuple] = []
+
+            class MockSudoRunner(CommandRunner):
+                def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                    recorded_sudo.append((cmd, sudo))
+                    if cmd[0] == "bash" and os.path.basename(cmd[1]) == "install.sh":
+                        self.log(
+                            f"Skipped SDDM login screen install. Run later with: sudo {helper_path}"
+                        )
+                    return 0
+
+            runner = MockSudoRunner(log_cb=lambda _: None, dry_run=False)
+            orig_cb = runner.log_cb
+            with mock.patch("teksetup.tasks.desktop.CommandRunner.has_cached_sudo", return_value=True):
+                _install_theme_archive(archive_path, runner)
+            self.assertIs(runner.log_cb, orig_cb)
+            self.assertIn((["bash", helper_path], True), recorded_sudo)
+
+            # 2. No cached sudo + pkexec available -> falls back to pkexec
+            recorded_pkexec: list[tuple] = []
+
+            class MockPkexecRunner(CommandRunner):
+                def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                    recorded_pkexec.append((cmd, sudo))
+                    if cmd[0] == "bash" and os.path.basename(cmd[1]) == "install.sh":
+                        self.log(
+                            f"Skipped SDDM login screen install. Run later with: sudo {helper_path}"
+                        )
+                    return 0
+
+            pk_runner = MockPkexecRunner(log_cb=lambda _: None, dry_run=False)
+            with (
+                mock.patch("teksetup.tasks.desktop.CommandRunner.has_cached_sudo", return_value=False),
+                mock.patch("teksetup.tasks.desktop.shutil.which", return_value="/usr/bin/pkexec"),
+            ):
+                _install_theme_archive(archive_path, pk_runner)
+            self.assertIn((["pkexec", "bash", helper_path], False), recorded_pkexec)
+
+            # 3. install.sh succeeded -> helper is NOT re-run
+            recorded_ok: list[tuple] = []
+
+            class MockOkRunner(CommandRunner):
+                def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                    recorded_ok.append((cmd, sudo))
+                    self.log("Done! 'Demo' is installed and applied.")
+                    return 0
+
+            ok_runner = MockOkRunner(log_cb=lambda _: None, dry_run=False)
+            with mock.patch("teksetup.tasks.desktop.CommandRunner.has_cached_sudo", return_value=True):
+                _install_theme_archive(archive_path, ok_runner)
+            self.assertEqual(len(recorded_ok), 1)
+
+    def test_install_theme_archive_elevates_skipped_plasmalogin_with_wallpaper(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="teksetup-pl-elev-") as tmp:
+            helper_path = os.path.join(tmp, "install-plasmalogin.sh")
+            with open(helper_path, "w", encoding="utf-8") as fh:
+                fh.write("#!/usr/bin/env bash\nexit 0\n")
+            os.chmod(helper_path, 0o755)
+            wall_path = os.path.join(tmp, "bg.png")
+            with open(wall_path, "wb") as fh:
+                fh.write(b"png")
+
+            archive_path = self._build_mock_theme_archive(
+                tmp,
+                f"#!/usr/bin/env bash\n"
+                f"echo 'Successfully set the wallpaper for all desktops to the image {wall_path}'\n"
+                f"echo 'Skipped Plasma Login Manager setup. Run later with: sudo {helper_path}'\n",
+            )
+
+            recorded: list[tuple] = []
+
+            class MockPlRunner(CommandRunner):
+                def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                    recorded.append((cmd, sudo))
+                    if cmd[0] == "bash" and os.path.basename(cmd[1]) == "install.sh":
+                        self.log(
+                            f"Successfully set the wallpaper for all desktops to the image {wall_path}"
+                        )
+                        self.log(
+                            f"Skipped Plasma Login Manager setup. Run later with: sudo {helper_path}"
+                        )
+                    return 0
+
+            runner = MockPlRunner(log_cb=lambda _: None, dry_run=False)
+            with (
+                mock.patch("teksetup.tasks.desktop.CommandRunner.has_cached_sudo", return_value=True),
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": "/tmp/xdg-share"}),
+            ):
+                _install_theme_archive(archive_path, runner)
+
+            self.assertIn(
+                (
+                    ["bash", helper_path, "--share-dir", "/tmp/xdg-share", "--wallpaper-file", wall_path],
+                    True,
+                ),
+                recorded,
+            )
 
 
 if __name__ == "__main__":

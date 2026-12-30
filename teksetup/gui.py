@@ -431,7 +431,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.progress_bar = QtWidgets.QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("%v / %m tasks")
+        self.progress_bar.setFormat("%p%")
+        self.progress_bar.setTextVisible(False)
         right_layout.addWidget(self.progress_bar)
 
         self.log_view = QtWidgets.QPlainTextEdit()
@@ -767,6 +768,9 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
     def _clear_log(self) -> None:
         self.log_view.clear()
+        if self.worker is None and self.update_worker is None:
+            self.progress_bar.setValue(0)
+            self.progress_bar.setTextVisible(False)
 
     # --- Version Check & Self-Update ---
 
@@ -900,7 +904,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         for attempt in range(3):
             prompt = (
-                "Enter your sudo password to install system packages:"
+                "Enter your sudo password to run administrative setup tasks:"
                 if attempt == 0
                 else "Incorrect password. Please try again:"
             )
@@ -990,6 +994,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         self.progress_bar.setRange(0, 1)
         self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+        self.progress_bar.setTextVisible(True)
         self.current_task_lbl.setText(f"Applying {theme_name}…")
         self._set_controls_running(True)
 
@@ -1020,6 +1026,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
 
         self.progress_bar.setRange(0, len(task_ids))
         self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+        self.progress_bar.setTextVisible(True)
         self.current_task_lbl.setText("Starting…")
         self._set_controls_running(True)
 
