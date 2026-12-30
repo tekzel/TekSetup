@@ -4,36 +4,36 @@
       "id": "aquamarine",
       "name": "Aquamarine",
       "filename": "Aquamarine_Dream_Dark_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Aquamarine_Dream_Dark_Plasma6_Theme.tar.gz",
-      "sha256": "f6646fb917baf4d2b0d079168bc285b9958dd74bea3c619e53de0cf39c700fe6"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v3/Aquamarine_Dream_Dark_Plasma6_Theme.tar.gz",
+      "sha256": "6971ddfa9403db4cbea03ee166cc394c143ac68946ea53e0112154de8c527060"
     },
     {
       "id": "citrine",
       "name": "Citrine",
       "filename": "Citrine_Glimmer_Dark_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Citrine_Glimmer_Dark_Plasma6_Theme.tar.gz",
-      "sha256": "adf2fb4225b828466476f3bb04ca7590fa862d50bed23ddda25a64a146093517"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v3/Citrine_Glimmer_Dark_Plasma6_Theme.tar.gz",
+      "sha256": "401ce50f46885ac6f778cd56fd32e5d99f68e7615013bc16a140409ef993b631"
     },
     {
       "id": "emerald",
       "name": "Emerald",
       "filename": "Emerald_Chaos_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Emerald_Chaos_Plasma6_Theme.tar.gz",
-      "sha256": "dc00ad55ec5b7d582568152516504ac6f8830d5ee9c1fa3b1d0413a3f8e10ec7"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v3/Emerald_Chaos_Plasma6_Theme.tar.gz",
+      "sha256": "4b6699afc6e349556c677236afd15f25a2b35f34be7a15f4b8b771966c278546"
     },
     {
       "id": "ruby",
       "name": "Ruby",
       "filename": "Ruby_Explosion_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Ruby_Explosion_Plasma6_Theme.tar.gz",
-      "sha256": "5788db0a0b3473559d98d8357e3f571e3d66b51b2261ab7e3b3e3a843bf06497"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v3/Ruby_Explosion_Plasma6_Theme.tar.gz",
+      "sha256": "b24c65f5d4637f868e6f0ea1da75ba3ded499a619958190f003bd44235ff8fc6"
     },
     {
       "id": "sapphire",
       "name": "Sapphire",
       "filename": "Sapphire_Fire_Plasma6_Theme.tar.gz",
-      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v2/Sapphire_Fire_Plasma6_Theme.tar.gz",
-      "sha256": "22d1e37224a885d01e4c141ce6df506ae73b100bce7016de269da1137c0bacbb"
+      "url": "https://github.com/tekzel/TekSetup/releases/download/themes-v3/Sapphire_Fire_Plasma6_Theme.tar.gz",
+      "sha256": "ec2500c16460ff781ce82c6e717804082c9245c5039ef6deca790ca066258bef"
     }
   ]
 }
