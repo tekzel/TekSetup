@@ -852,3 +852,164 @@ def task_install_konsole(
             sudo=True,
             check=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# LanPulse Client (enforced client mode + SSH & RDP detection/enablement)
+# ---------------------------------------------------------------------------
+
+LANPULSE_BOOTSTRAP_URL = "https://tekzel.github.io/lp"
+LANPULSE_SRC_DIR = os.path.expanduser("~/.local/share/lanpulse-src")
+LANPULSE_DESKTOP_FILE = os.path.expanduser(
+    "~/.local/share/applications/org.tekzel.lanpulse.desktop"
+)
+LANPULSE_CONFIG_FILE = os.path.expanduser("~/.config/lanpulse/config.json")
+
+
+def _lanpulse_agent_active() -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        res = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "lanpulse-agent.service"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _read_lanpulse_role() -> str:
+    if not os.path.isfile(LANPULSE_CONFIG_FILE):
+        return "client"
+    try:
+        with open(LANPULSE_CONFIG_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        role = str(data.get("role", "")).strip().lower()
+        return "server" if role == "server" else "client"
+    except Exception:
+        return "client"
+
+
+def check_lanpulse(sysinfo: SystemInfo) -> tuple[bool, str]:
+    desktop_exists = os.path.isfile(LANPULSE_DESKTOP_FILE)
+    agent_active = _lanpulse_agent_active()
+    if desktop_exists and agent_active:
+        role = _read_lanpulse_role()
+        return True, f"Installed ({role})"
+    if desktop_exists or os.path.isdir(LANPULSE_SRC_DIR):
+        return False, "Installed (agent inactive)"
+    return False, "Not installed"
+
+
+def _missing_lanpulse_apt_deps() -> list[str]:
+    need_apt: list[str] = []
+    if not shutil.which("curl"):
+        need_apt.append("curl")
+    if not shutil.which("git"):
+        need_apt.append("git")
+    for mod_check, pkg in (
+        ("import dbus", "python3-dbus"),
+        ("from gi.repository import GLib", "python3-gi"),
+    ):
+        try:
+            res = subprocess.run(
+                ["python3", "-c", mod_check],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if res.returncode != 0:
+                need_apt.append(pkg)
+        except Exception:
+            need_apt.append(pkg)
+    try:
+        res_qt = subprocess.run(
+            ["python3", "-c", "import PySide6.QtWidgets"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if res_qt.returncode != 0:
+            res_qt5 = subprocess.run(
+                ["python3", "-c", "import PyQt5.QtWidgets"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if res_qt5.returncode != 0:
+                need_apt.append("python3-pyqt5")
+    except Exception:
+        need_apt.append("python3-pyqt5")
+    return need_apt
+
+
+def task_install_lanpulse(
+    runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
+) -> None:
+    password = (options.get("lanpulse_password") or "").strip()
+    autostart = bool(options.get("lanpulse_autostart", True))
+    enable_wol = bool(options.get("lanpulse_enable_wol", True))
+    redact = [password] if password else None
+
+    # 1. Pre-install missing bootstrap dependencies with TekSetup's own sudo context
+    need_apt = _missing_lanpulse_apt_deps()
+    if need_apt and sysinfo.has_apt:
+        runner.log(f"Installing LanPulse prerequisite packages: {', '.join(need_apt)}")
+        runner.run(["apt-get", "update"], sudo=True)
+        runner.run(["apt-get", "install", "-y", *need_apt], sudo=True)
+
+    # 2. Fetch/update LanPulse source via the GitHub Pages shortcut (no nested sudo, no tray start)
+    runner.log(f"Downloading LanPulse via {LANPULSE_BOOTSTRAP_URL} ...")
+    runner.run(
+        f"curl -fsSL {LANPULSE_BOOTSTRAP_URL} | bash -s -- --help",
+        shell=True,
+    )
+
+    services_script = os.path.join(LANPULSE_SRC_DIR, "scripts", "setup-client-services.sh")
+    agent_script = os.path.join(LANPULSE_SRC_DIR, "install-agent.sh")
+    desktop_script = os.path.join(LANPULSE_SRC_DIR, "install-desktop.sh")
+
+    if not runner.dry_run:
+        missing = [p for p in (services_script, agent_script, desktop_script) if not os.path.isfile(p)]
+        if missing:
+            raise RuntimeError(
+                f"LanPulse download incomplete; missing required installer script(s): {', '.join(missing)}"
+            )
+
+    # 3. Enforced SSH & RDP detection/enablement (detach /dev/tty via setsid so Samba never blocks)
+    runner.log("Checking and enabling SSH (SFTP) and RDP remote-access services...")
+    if shutil.which("setsid") or runner.dry_run:
+        services_cmd = [
+            "setsid",
+            "--wait",
+            "bash",
+            services_script,
+            "--install-ssh",
+            "--install-rdp",
+        ]
+    else:
+        services_cmd = ["bash", services_script, "--install-ssh", "--install-rdp"]
+    runner.run(services_cmd, sudo=True)
+
+    # 4. Install headless systemd agent (+ optional WoL and shared pairing password)
+    runner.log("Installing LanPulse agent service...")
+    agent_cmd = ["bash", agent_script]
+    if enable_wol:
+        agent_cmd.append("--enable-wol")
+    if password:
+        agent_cmd.extend(["--password", password])
+    runner.run(agent_cmd, sudo=True, redact_values=redact)
+
+    # 5. Enforce client mode for the desktop companion tray app
+    runner.log("Installing LanPulse desktop companion (enforced client mode)...")
+    desktop_cmd = ["bash", desktop_script, "--role", "client"]
+    if autostart:
+        desktop_cmd.append("--autostart")
+    if password:
+        desktop_cmd.extend(["--password", password])
+    runner.run(desktop_cmd, redact_values=redact)
+
+    runner.log("LanPulse Client installed (client mode enforced, SSH & RDP checked/enabled).")

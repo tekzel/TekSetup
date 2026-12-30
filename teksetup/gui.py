@@ -191,6 +191,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.btn_kde_toggle: Optional[QtWidgets.QPushButton] = None
         self.kde_options_container: Optional[QtWidgets.QWidget] = None
         self.theme_picker_container: Optional[QtWidgets.QWidget] = None
+        self.lanpulse_options_container: Optional[QtWidgets.QWidget] = None
 
         apt_info = self.sysinfo.plasma_apt
         if not self.sysinfo.has_plasma6:
@@ -541,6 +542,8 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 cb.setToolTip(self._kde_unavailable_reason)
         elif task.id == "apply_plasma_theme":
             v.addWidget(self._create_plasma_theme_picker())
+        elif task.id == "install_lanpulse":
+            v.addWidget(self._create_lanpulse_options())
         return row
 
     def _create_kde_install_options(self) -> QtWidgets.QWidget:
@@ -642,6 +645,39 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         self.theme_picker_container = container
         return container
 
+    def _create_lanpulse_options(self) -> QtWidgets.QWidget:
+        """Create inline LanPulse Client options (pairing password, autostart, WoL)."""
+        container = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(container)
+        layout.setContentsMargins(24, 4, 0, 2)
+        layout.setSpacing(6)
+
+        pw_row = QtWidgets.QHBoxLayout()
+        pw_row.addWidget(QtWidgets.QLabel("Pairing Password:"))
+        self.opt_lanpulse_password = QtWidgets.QLineEdit()
+        self.opt_lanpulse_password.setEchoMode(_ECHO_PASS)
+        self.opt_lanpulse_password.setPlaceholderText("Optional: shared LanPulse pairing password")
+        pw_row.addWidget(self.opt_lanpulse_password, 1)
+        layout.addLayout(pw_row)
+
+        flags_row = QtWidgets.QHBoxLayout()
+        self.opt_lanpulse_autostart = QtWidgets.QCheckBox("Autostart on login")
+        self.opt_lanpulse_autostart.setChecked(True)
+        self.opt_lanpulse_wol = QtWidgets.QCheckBox("Enable Wake-on-LAN")
+        self.opt_lanpulse_wol.setChecked(True)
+        flags_row.addWidget(self.opt_lanpulse_autostart)
+        flags_row.addWidget(self.opt_lanpulse_wol)
+        flags_row.addStretch(1)
+        layout.addLayout(flags_row)
+
+        note = QtWidgets.QLabel("Enforces client mode + SSH & RDP detection and enablement.")
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size: 8.5pt; opacity: 0.72;")
+        layout.addWidget(note)
+
+        self.lanpulse_options_container = container
+        return container
+
     # --- UI Interactions ---
 
     def _on_preset_changed(self) -> None:
@@ -725,10 +761,19 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         enabled = bool(theme_cb is not None and theme_cb.isChecked()) and not running
         self.theme_picker_container.setEnabled(enabled)
 
+    def _sync_lanpulse_options(self) -> None:
+        if self.lanpulse_options_container is None:
+            return
+        lp_cb = self.checkboxes.get("install_lanpulse")
+        running = self.worker is not None or self.update_worker is not None
+        enabled = bool(lp_cb is not None and lp_cb.isChecked()) and not running
+        self.lanpulse_options_container.setEnabled(enabled)
+
     def _update_run_button_label(self) -> None:
         self._sync_konsole_with_kde()
         self._sync_kde_install_options()
         self._sync_plasma_theme_picker()
+        self._sync_lanpulse_options()
         count = len(self._selected_task_ids())
         prefix = "Preview" if self.chk_dry_run.isChecked() else "Run"
         self.btn_run.setText(f"{prefix} Selected ({count})")
@@ -896,6 +941,9 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             "selected_theme_id": self.opt_theme_combo.currentData() or "",
             "theme_archive_path": self.opt_theme_archive.text().strip(),
             "dotfiles_source": self.opt_dotfiles.text().strip(),
+            "lanpulse_password": self.opt_lanpulse_password.text(),
+            "lanpulse_autostart": self.opt_lanpulse_autostart.isChecked(),
+            "lanpulse_enable_wol": self.opt_lanpulse_wol.isChecked(),
         }
 
     def _ensure_sudo_auth(self) -> bool:
@@ -936,6 +984,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             cb.setEnabled(not running and not disabled)
         self._sync_kde_install_options()
         self._sync_plasma_theme_picker()
+        self._sync_lanpulse_options()
         self._sync_kde_banner_toggle()
 
     def _prepare_pending_theme_selection(self, pending: dict[str, str]) -> None:

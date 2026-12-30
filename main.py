@@ -121,6 +121,9 @@ def _run_cli(args: argparse.Namespace) -> int:
         "selected_theme_id": "custom" if args.theme_archive else (args.theme or ""),
         "theme_archive_path": args.theme_archive or "",
         "dotfiles_source": args.dotfiles or "",
+        "lanpulse_password": args.lanpulse_password,
+        "lanpulse_autostart": not args.no_lanpulse_autostart,
+        "lanpulse_enable_wol": not args.no_lanpulse_wol,
         **options_override,
     }
 
@@ -202,6 +205,21 @@ def main() -> int:
     )
     parser.add_argument("--theme-archive", help="Path to a custom PlasmaDesign portable .tar.gz theme archive")
     parser.add_argument("--dotfiles", help="Dotfiles git URL or local directory path")
+    parser.add_argument(
+        "--lanpulse-password",
+        default=os.environ.get("LANPULSE_PAIR_PASSWORD", ""),
+        help="Optional shared LanPulse pairing password (or set LANPULSE_PAIR_PASSWORD)",
+    )
+    parser.add_argument(
+        "--no-lanpulse-autostart",
+        action="store_true",
+        help="Do not enable LanPulse tray autostart on login",
+    )
+    parser.add_argument(
+        "--no-lanpulse-wol",
+        action="store_true",
+        help="Do not enable Wake-on-LAN during LanPulse Client installation",
+    )
     parser.add_argument(
         "--apply-pending-theme",
         action="store_true",

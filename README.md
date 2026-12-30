@@ -34,6 +34,7 @@ The bootstrapper automatically ensures `python3`, `git`, `curl`, and Qt bindings
   - **ArtCraft Launcher:** Configures the official ArtCraft OCI Flatpak repo and installs ArtCraft Launcher.
   - **Google Antigravity App & CLI (`agy`):** Configures Google's official APT repo for Antigravity App and installs the standalone `agy` CLI.
   - **Timeshift:** Installs the Timeshift system snapshot & restore utility via APT.
+  - **LanPulse Client:** Installs **LanPulse** from `tekzel.github.io/lp` in enforced **client mode** (`--role client`) with SSH & RDP detection and enablement, Wake-on-LAN, login autostart, and optional pairing password.
   - **PlasmaDesign:** Installs the latest `.deb` from `tekzel/PlasmaDesign` GitHub Releases (automatically falling back to cloning the git repo + `./install-desktop.sh` if no release `.deb` exists yet, or when dev mode is checked).
 - **Desktop & Customization:**
   - **Fish Shell:** Installs `fish`, sets it as your default login shell (`chsh`), disables the default greeting, and writes clean marker-guarded config in `~/.config/fish/config.fish`.

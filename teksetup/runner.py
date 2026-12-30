@@ -188,6 +188,7 @@ class CommandRunner:
         check: bool = True,
         env: Optional[dict[str, str]] = None,
         cwd: Optional[str] = None,
+        redact_values: Optional[list[str]] = None,
     ) -> int:
         self.check_cancelled()
 
@@ -213,6 +214,16 @@ class CommandRunner:
                 exec_cmd = cmd
             display = " ".join(shlex.quote(arg) for arg in (["sudo", *cmd] if sudo else cmd))
             use_shell = False
+
+        if redact_values:
+            for secret in redact_values:
+                if not secret:
+                    continue
+                quoted = shlex.quote(secret)
+                if quoted in display:
+                    display = display.replace(quoted, "********")
+                if secret in display:
+                    display = display.replace(secret, "********")
 
         if self.dry_run:
             self.log(f"[DRY RUN] $ {display}")
