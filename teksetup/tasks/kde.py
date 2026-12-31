@@ -65,6 +65,18 @@ DM_BINARY_PATHS: dict[str, str] = {
     "sddm.service": "/usr/bin/sddm",
 }
 
+SDDM_HIDPI_CONF_PATH = "/etc/sddm.conf.d/hidpi.conf"
+SDDM_HIDPI_CONF_CONTENT = (
+    "[General]\n"
+    "GreeterEnvironment=QT_SCREEN_SCALE_FACTORS=2,QT_FONT_DPI=96\n"
+    "\n"
+    "[Wayland]\n"
+    "EnableHiDPI=true\n"
+    "\n"
+    "[X11]\n"
+    "EnableHiDPI=true\n"
+)
+
 
 @dataclass(frozen=True)
 class KDEInstallPlan:
@@ -333,6 +345,19 @@ def _switch_display_manager(runner: CommandRunner, plan: KDEInstallPlan) -> None
         )
 
 
+def _configure_sddm_hidpi(runner: CommandRunner) -> None:
+    """Write /etc/sddm.conf.d/hidpi.conf to configure SDDM for 2x HiDPI scaling before login."""
+    runner.log(f"Configuring SDDM 2x HiDPI scaling ({SDDM_HIDPI_CONF_PATH})...")
+    runner.run(
+        f"mkdir -p /etc/sddm.conf.d && cat > {SDDM_HIDPI_CONF_PATH} <<'EOF'\n"
+        f"{SDDM_HIDPI_CONF_CONTENT}"
+        f"EOF\n"
+        f"chmod 644 {SDDM_HIDPI_CONF_PATH}",
+        sudo=True,
+        shell=True,
+    )
+
+
 def task_install_kde_plasma(
     runner: CommandRunner, sysinfo: SystemInfo, options: dict[str, Any]
 ) -> None:
@@ -372,6 +397,8 @@ def task_install_kde_plasma(
     )
 
     _switch_display_manager(runner, plan)
+    if plan.target_dm_name == "sddm" and bool(options.get("kde_sddm_hidpi", True)):
+        _configure_sddm_hidpi(runner)
 
     if not runner.dry_run:
         sessions = find_plasma_session_files()

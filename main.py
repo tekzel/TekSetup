@@ -118,6 +118,7 @@ def _run_cli(args: argparse.Namespace) -> int:
         "auto_install_drivers": args.auto_drivers,
         "kde_display_manager": args.kde_dm,
         "kde_include_x11": not args.no_kde_x11,
+        "kde_sddm_hidpi": not args.no_sddm_hidpi,
         "selected_theme_id": "custom" if args.theme_archive else (args.theme or ""),
         "theme_archive_path": args.theme_archive or "",
         "dotfiles_source": args.dotfiles or "",
@@ -197,6 +198,11 @@ def main() -> int:
         "--no-kde-x11",
         action="store_true",
         help="Omit optional Plasma X11 session packages even if available in APT",
+    )
+    parser.add_argument(
+        "--no-sddm-hidpi",
+        action="store_true",
+        help="Do not write /etc/sddm.conf.d/hidpi.conf (2x SDDM login screen scaling)",
     )
     parser.add_argument("--no-fastfetch-bashrc", action="store_true", help="Don't add fastfetch to .bashrc")
     parser.add_argument(

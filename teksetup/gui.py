@@ -590,6 +590,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 if item is not None:
                     item.setEnabled(False)
         kde_dm_row.addWidget(self.opt_kde_dm, 1)
+        self.opt_kde_dm.currentIndexChanged.connect(self._sync_kde_install_options)
         layout.addLayout(kde_dm_row)
 
         self.opt_kde_x11 = QtWidgets.QCheckBox(
@@ -603,11 +604,22 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             self.opt_kde_x11.setChecked(True)
         layout.addWidget(self.opt_kde_x11)
 
+        self.opt_sddm_hidpi = QtWidgets.QCheckBox(
+            "Configure SDDM login screen for 2× HiDPI scaling (/etc/sddm.conf.d/hidpi.conf)"
+        )
+        self.opt_sddm_hidpi.setChecked(True)
+        self.opt_sddm_hidpi.setToolTip(
+            "Writes /etc/sddm.conf.d/hidpi.conf so the SDDM login screen scales at 2× before initial login"
+        )
+        layout.addWidget(self.opt_sddm_hidpi)
+
         if self._kde_unavailable_reason:
             self.opt_kde_dm.setEnabled(False)
             self.opt_kde_dm.setToolTip(self._kde_unavailable_reason)
             self.opt_kde_x11.setEnabled(False)
             self.opt_kde_x11.setToolTip(self._kde_unavailable_reason)
+            self.opt_sddm_hidpi.setEnabled(False)
+            self.opt_sddm_hidpi.setToolTip(self._kde_unavailable_reason)
 
         self.kde_options_container = container
         return container
@@ -752,6 +764,14 @@ class TekSetupWindow(QtWidgets.QMainWindow):
         dm_enabled = kde_checked and not running and not bool(self._kde_unavailable_reason)
         self.opt_kde_dm.setEnabled(dm_enabled)
         self.opt_kde_x11.setEnabled(dm_enabled and not bool(self._kde_x11_unavailable_reason))
+        if hasattr(self, "opt_sddm_hidpi"):
+            selected_dm = self.opt_kde_dm.currentData() or "auto"
+            apt_info = self.sysinfo.plasma_apt
+            uses_sddm = (selected_dm == "sddm") or (
+                selected_dm == "auto"
+                and (apt_info is None or (not apt_info.plasmalogin_pkg and apt_info.has_sddm))
+            )
+            self.opt_sddm_hidpi.setEnabled(dm_enabled and uses_sddm)
 
     def _sync_plasma_theme_picker(self) -> None:
         if self.theme_picker_container is None:
@@ -920,6 +940,9 @@ class TekSetupWindow(QtWidgets.QMainWindow):
                 self.opt_kde_dm.setToolTip(text)
                 self.opt_kde_x11.setEnabled(False)
                 self.opt_kde_x11.setToolTip(text)
+                if hasattr(self, "opt_sddm_hidpi"):
+                    self.opt_sddm_hidpi.setEnabled(False)
+                    self.opt_sddm_hidpi.setToolTip(text)
             if ok and self._auto_deselect_on_status:
                 cb = self.checkboxes.get(tid)
                 if cb and cb.isChecked():
@@ -938,6 +961,7 @@ class TekSetupWindow(QtWidgets.QMainWindow):
             "auto_install_drivers": self.opt_auto_drivers.isChecked(),
             "kde_display_manager": self.opt_kde_dm.currentData() or "auto",
             "kde_include_x11": self.opt_kde_x11.isChecked(),
+            "kde_sddm_hidpi": self.opt_sddm_hidpi.isChecked(),
             "selected_theme_id": self.opt_theme_combo.currentData() or "",
             "theme_archive_path": self.opt_theme_archive.text().strip(),
             "dotfiles_source": self.opt_dotfiles.text().strip(),

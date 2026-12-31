@@ -428,9 +428,49 @@ class TestDisplayManagerSwitchingAndExecution(unittest.TestCase):
         self.assertTrue(
             any(isinstance(c, str) and "/usr/bin/sddm" in c and "default-display-manager" in c for c in cmds)
         )
+        self.assertTrue(
+            any(
+                isinstance(c, str)
+                and "/etc/sddm.conf.d/hidpi.conf" in c
+                and "QT_SCREEN_SCALE_FACTORS=2,QT_FONT_DPI=96" in c
+                for c in cmds
+            )
+        )
         # Never purge/remove lightdm or cinnamon
         self.assertFalse(any("purge" in str(c) or "remove" in str(c) for c in cmds))
         self.assertTrue(any("Verified Plasma login session(s)" in line for line in logs))
+
+    def test_sddm_hidpi_skipped_when_disabled(self) -> None:
+        sysinfo, repo = self._build_supported_sysinfo(has_plasmalogin=False)
+        logs: list[str] = []
+        recorded_runs: list[tuple] = []
+
+        class RecordingRunner(CommandRunner):
+            def run(self, cmd, *, sudo=False, shell=False, check=True, env=None, cwd=None):
+                recorded_runs.append((cmd, sudo, shell))
+                return 0
+
+            def capture(self, cmd, timeout=10):
+                return 1, "disabled"
+
+        runner = RecordingRunner(log_cb=logs.append, dry_run=False)
+        with (
+            mock.patch("teksetup.tasks.kde.apt_cache_candidates", side_effect=_mock_candidates(repo)),
+            mock.patch("teksetup.tasks.kde._dpkg_installed", return_value=True),
+            mock.patch("teksetup.tasks.kde.shutil.which", return_value="/usr/bin/debconf-set-selections"),
+            mock.patch(
+                "teksetup.tasks.kde.find_plasma_session_files",
+                return_value=["/usr/share/wayland-sessions/plasma.desktop"],
+            ),
+        ):
+            task_install_kde_plasma(
+                runner,
+                sysinfo,
+                {"kde_display_manager": "auto", "kde_include_x11": False, "kde_sddm_hidpi": False},
+            )
+
+        cmds = [c[0] for c in recorded_runs]
+        self.assertFalse(any("/etc/sddm.conf.d/hidpi.conf" in str(c) for c in cmds))
 
     def test_install_raises_if_no_session_desktop_file_found_after_install(self) -> None:
         sysinfo, repo = self._build_supported_sysinfo(has_plasmalogin=False)
@@ -556,6 +596,9 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             opts = w1._collect_options()
             self.assertEqual(opts["kde_display_manager"], "auto")
             self.assertTrue(opts["kde_include_x11"])
+            self.assertTrue(w1.opt_sddm_hidpi.isChecked())
+            self.assertTrue(w1.opt_sddm_hidpi.isEnabled())
+            self.assertTrue(opts["kde_sddm_hidpi"])
             # On Mint 27 / Ubuntu 26.04 (SDDM only), Auto shows SDDM and Plasma Login Manager is disabled
             self.assertEqual(w1.opt_kde_dm.itemText(0), "Auto (SDDM)")
             self.assertIn("not in this distro", w1.opt_kde_dm.itemText(1))
@@ -564,6 +607,11 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             self.assertTrue(dm_model.item(2).isEnabled())
             self.assertTrue(dm_model.item(3).isEnabled())
             self.assertTrue(w1.opt_kde_x11.isEnabled())
+            # Switching Login Manager to 'keep' disables SDDM HiDPI checkbox
+            w1.opt_kde_dm.setCurrentIndex(3)
+            self.assertFalse(w1.opt_sddm_hidpi.isEnabled())
+            w1.opt_kde_dm.setCurrentIndex(0)
+            self.assertTrue(w1.opt_sddm_hidpi.isEnabled())
             # Standalone Konsole is automatically deselected and disabled while KDE install is checked
             self.assertFalse(w1.checkboxes["install_konsole"].isChecked())
             self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
@@ -575,10 +623,12 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             self.assertTrue(w1.checkboxes["install_konsole"].isEnabled())
             self.assertFalse(w1.opt_kde_dm.isEnabled())
             self.assertFalse(w1.opt_kde_x11.isEnabled())
+            self.assertFalse(w1.opt_sddm_hidpi.isEnabled())
             # Re-checking re-enables inline KDE options and grays out standalone Konsole
             w1.checkboxes["install_kde_plasma"].setChecked(True)
             self.assertTrue(w1.opt_kde_dm.isEnabled())
             self.assertTrue(w1.opt_kde_x11.isEnabled())
+            self.assertTrue(w1.opt_sddm_hidpi.isEnabled())
             self.assertFalse(w1.checkboxes["install_konsole"].isEnabled())
             w1.close()
 
@@ -606,6 +656,12 @@ class TestGuiKdeBannerAndOptions(unittest.TestCase):
             # X11 unavailable -> checkbox unchecked and disabled even after running toggle
             self.assertFalse(w1b.opt_kde_x11.isChecked())
             self.assertFalse(w1b.opt_kde_x11.isEnabled())
+            # Auto selects Plasma Login Manager -> SDDM HiDPI disabled until SDDM is picked
+            self.assertFalse(w1b.opt_sddm_hidpi.isEnabled())
+            w1b.opt_kde_dm.setCurrentIndex(2)
+            self.assertTrue(w1b.opt_sddm_hidpi.isEnabled())
+            w1b.opt_kde_dm.setCurrentIndex(0)
+            self.assertFalse(w1b.opt_sddm_hidpi.isEnabled())
             w1b._set_controls_running(False)
             self.assertFalse(w1b.opt_kde_x11.isEnabled())
             w1b.close()
